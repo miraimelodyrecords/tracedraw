@@ -23,6 +23,7 @@ pub fn effect_key(e: &Effect) -> &'static str {
         Effect::Envelope { .. } => "effect.envelope",
         Effect::Perspective { .. } => "effect.perspective",
         Effect::MeshEnvelope { .. } => "effect.mesh_envelope",
+        Effect::Cloth { .. } => "effect.cloth",
         Effect::Extrude { .. } => "effect.extrude",
         Effect::Bevel { .. } => "effect.bevel",
         Effect::BlockShadow { .. } => "effect.block_shadow",

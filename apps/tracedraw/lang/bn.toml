@@ -248,6 +248,7 @@ context.collapse_layer = "লেয়ার গুটান" # mt
 context.dimension_label_text = "লেবেল লেখা হিসেবে কপি করুন"
 context.elastic_mode = "ইলাস্টিক মোড"
 context.frame_empty_clip_frame = "খালি ক্লিপ ফ্রেম তৈরি করুন"
+context.frame_cloth = "কাপড় তৈরি করুন"
 context.frame_none = "ফ্রেম নেই"
 context.frame_text = "খালি টেক্সট ফ্রেম তৈরি করুন"
 context.frame_type = "ফ্রেমের ধরন"

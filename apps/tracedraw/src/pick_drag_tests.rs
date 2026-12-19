@@ -20711,6 +20711,139 @@ fn frame_times_of_an_envelope_drag() {
     }
 }
 
+/// Dragging an object on a cloth, and the pointer passing over one: a
+/// line of outlined letters in a clip frame, flat, on a cloth and on a
+/// cloth creased as a box, then a photo of 12 million pixels on that box.
+/// Each step bends what the frame holds again.
+/// `cargo test --release -p tracedraw -- --ignored frame_times_of_a_cloth_drag --nocapture`.
+#[test]
+#[ignore]
+fn frame_times_of_a_cloth_drag() {
+    use tracedraw_core::cloth::ClothCrease;
+    use tracedraw_core::live::Effect;
+    for label in ["flat clip frame", "cloth", "cloth creased as a box", "photo on a box"] {
+        let (ctx, mut app, _) = setup();
+        let mut path = tracedraw_core::geometry::BezPath::new();
+        for letter in 0..25 {
+            let (cx, cy) = (30.0 + (letter % 5) as f64 * 20.0, 120.0 + (letter / 5) as f64 * 15.0);
+            for (r, dir) in [(6.0, 1.0), (2.4, -1.0)] {
+                let at = |k: usize| {
+                    let a = dir * k as f64 / 24.0 * std::f64::consts::TAU;
+                    let w = r * (1.0 + 0.12 * (a * 5.0).sin());
+                    Point::new(cx + w * a.cos(), cy + w * a.sin())
+                };
+                path.move_to(at(0));
+                for k in 1..=24 {
+                    let (p0, p1) = (at(k - 1), at(k));
+                    path.curve_to(p0.lerp(p1, 1.0 / 3.0), p0.lerp(p1, 2.0 / 3.0), p1);
+                }
+                path.close_path();
+            }
+        }
+        let letters = app.new_shape(ShapeKind::Path { path, closed: true }).expect("letters");
+        app.select(vec![letters]);
+        app.apply_fill(tracedraw_core::Fill::Solid(tracedraw_core::Color::BLACK));
+        let letters = if label == "photo on a box" {
+            let (w, h) = (4000u32, 3000u32);
+            let mut px = Vec::with_capacity((w * h * 4) as usize);
+            let mut s = 7u32;
+            for k in 0..w * h {
+                // A gradient with some grain, as a photo has.
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let grain = (s >> 28) as u8;
+                let (x, y) = (k % w, k / w);
+                px.extend_from_slice(&[(x / 17) as u8 ^ grain, (y / 13) as u8 ^ grain, 90 + grain, 255]);
+            }
+            let png = tracedraw_core::bitmap_warp::encode_rgba(w, h, &px).expect("png");
+            app.new_shape(ShapeKind::Bitmap {
+                rect: Rect::new(20.0, 105.0, 130.0, 187.5),
+                width_px: w,
+                height_px: h,
+                png: png.into(),
+                fx: None,
+            })
+            .expect("photo")
+        } else {
+            letters
+        };
+        let mut hex = tracedraw_core::geometry::BezPath::new();
+        hex.move_to((20.0, 130.0));
+        for p in [(75.0, 105.0), (130.0, 130.0), (130.0, 180.0), (75.0, 205.0), (20.0, 180.0)] {
+            hex.line_to(p);
+        }
+        hex.close_path();
+        let frame_id = app.new_shape(ShapeKind::Path { path: hex, closed: true }).expect("frame");
+        app.place_inside(vec![letters], frame_id);
+        let clip = app
+            .doc()
+            .all_layers()
+            .flat_map(|l| &l.shapes)
+            .find(|s| matches!(s.kind, ShapeKind::ClipFrame { .. }))
+            .map(|s| s.id)
+            .expect("a clip frame");
+        if label != "flat clip frame" {
+            app.settings.cloth_tools = true;
+            app.toggle_clip_cloth(clip);
+        }
+        if label.ends_with("a box") {
+            let mut effects = app.doc().find_shape(clip).expect("clip").effects.clone();
+            for e in effects.iter_mut() {
+                if let Effect::Cloth { creases, .. } = e {
+                    let (mid, p) = (Point::new(0.5, 0.5), Point::new);
+                    *creases = vec![
+                        ClothCrease::straight(vec![p(0.0, 0.75), mid, p(1.0, 0.75)]),
+                        ClothCrease::straight(vec![mid, p(0.5, 0.0)]),
+                    ];
+                }
+            }
+            app.run(tracedraw_core::Command::SetEffects { shape: clip, effects });
+        }
+        app.select(vec![letters]);
+        app.set_tool(Tool::Pick);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        }
+        let n = 60;
+        let mut times = Vec::new();
+        for i in 0..n {
+            let at = egui::pos2(500.0 + i as f32 * 4.0, 450.0);
+            let t = std::time::Instant::now();
+            frame(&ctx, &mut app, vec![Event::PointerMoved(at)], Modifiers::NONE);
+            times.push(t.elapsed());
+        }
+        times.sort();
+        eprintln!("{label}, hover: {:?} median, {:?} worst", times[n / 2], times[n - 1]);
+        let was = app.doc().shape_on_page(letters).expect("letters").bounds();
+        let start = was.center();
+        let (mut steps, mut draws) = (Vec::new(), Vec::new());
+        for i in 1..=n {
+            let total = Vec2::new(i as f64 * 0.3, i as f64 * 0.1);
+            app.drag = crate::app::Drag::Move {
+                start,
+                last: start + total,
+                total,
+                start_bounds: was,
+                source: None,
+                start_geometry: None,
+            };
+            let t = std::time::Instant::now();
+            app.cloth_live_move_step();
+            steps.push(t.elapsed());
+            let t = std::time::Instant::now();
+            frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+            draws.push(t.elapsed());
+        }
+        steps.sort();
+        draws.sort();
+        eprintln!(
+            "{label}, drag: {:?} a step, {:?} a frame median, {:?} worst",
+            steps[n / 2],
+            draws[n / 2],
+            draws[n - 1]
+        );
+    }
+}
+
 /// Whether the toolbars' menu shows this frame: its "Lock Toolbars"
 /// entry is drawn.
 fn bar_menu_shown(ctx: &egui::Context, app: &mut App, events: Vec<Event>) -> bool {
@@ -37051,4 +37184,165 @@ fn a_click_inside_an_unfilled_rectangle_selects_it() {
     app.settings.treat_all_filled = false;
     click_at(&ctx, &mut app, screen, Modifiers::NONE);
     assert!(app.selection.is_empty(), "off: the middle picks nothing");
+}
+
+/// A clip frame with a cloth over the setup's rectangle (10..60 x 10..40),
+/// selected with the Pick tool.
+fn cloth_setup() -> (egui::Context, App, ShapeId) {
+    let (ctx, mut app, id) = setup();
+    let inside = app
+        .new_shape(ShapeKind::Rect { rect: Rect::new(15.0, 15.0, 40.0, 30.0), radius: 0.0, corners: None })
+        .expect("rect");
+    app.place_inside(vec![inside], id);
+    let clip = app
+        .doc()
+        .all_layers()
+        .flat_map(|l| &l.shapes)
+        .find(|s| matches!(s.kind, ShapeKind::ClipFrame { .. }))
+        .map(|s| s.id)
+        .expect("a clip frame");
+    app.settings.cloth_tools = true;
+    app.toggle_clip_cloth(clip);
+    app.select(vec![clip]);
+    frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+    (ctx, app, clip)
+}
+
+/// With Draw Wrinkle on, Alt and a click takes away the wrinkle under the
+/// pointer, and Alt and a drag every wrinkle it crosses, in one step.
+#[test]
+fn draw_wrinkle_with_alt_takes_wrinkles_away() {
+    let (ctx, mut app, clip) = cloth_setup();
+    let line = |x: f64| [Point::new(x, 14.0), Point::new(x + 1.0, 25.0), Point::new(x, 36.0)];
+    for x in [20.0, 35.0, 50.0] {
+        app.add_clip_cloth_wrinkle(clip, &line(x));
+    }
+    let count = |app: &App| {
+        let s = app.doc().find_shape(clip).cloned().expect("clip");
+        crate::cloth_edit::cloth_wrinkles(&s).len()
+    };
+    assert_eq!(count(&app), 3);
+    app.toggle_cloth_wrinkle_drawing(clip);
+    let s = app.doc().find_shape(clip).cloned().expect("clip");
+    let on_middle = crate::cloth_edit::cloth_shape(&s).expect("cloth").wrinkle_lines()[1][0];
+    // The wrinkle's line where it starts (pulled in from the edge).
+    let at = app.view.to_screen(s.transform * on_middle);
+    click_at(&ctx, &mut app, at, Modifiers::ALT);
+    assert_eq!(count(&app), 2, "Alt click");
+    assert_eq!(app.cloth_wrinkle_drawing, Some(clip), "still drawing");
+    // A plain click on the cloth draws nothing and takes nothing away.
+    let plain = app.view.to_screen(Point::new(40.0, 25.0));
+    click_at(&ctx, &mut app, plain, Modifiers::NONE);
+    assert_eq!(count(&app), 2);
+    // Alt drag across the two left: both go, in one step.
+    let (from, to) = (app.view.to_screen(Point::new(12.0, 25.0)), app.view.to_screen(Point::new(58.0, 25.0)));
+    drag(&ctx, &mut app, from, to, Modifiers::ALT, Vec::new());
+    assert_eq!(count(&app), 0, "Alt drag");
+    let _ = app.engine.undo();
+    assert_eq!(count(&app), 2, "one step");
+}
+
+/// A cloth's corner dragged with the dynamic guides on: no guide line is
+/// left across the view (the corner goes onto the outline, unsnapped).
+#[test]
+fn a_cloth_corner_drag_shows_no_snap_guide() {
+    let (ctx, mut app, clip) = cloth_setup();
+    app.snap.off = false;
+    app.snap.dynamic_guides = true;
+    app.settings.snap.dynamic.angles = (0..36).map(|k| k as f64 * 5.0).collect();
+    frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+    let s = app.doc().find_shape(clip).cloned().expect("clip");
+    let (_, h, _) = app.cloth_corner_handles(&s)[1];
+    let from = app.view.to_screen(h);
+    let to = app.view.to_screen(h + Vec2::new(-3.0, 7.0));
+    drag(&ctx, &mut app, from, to, Modifiers::NONE, Vec::new());
+    assert!(app.live_guides.borrow().dynamic.is_none());
+}
+
+/// Draw Wrinkle ends on Esc (the clip frame kept selected), on a click off
+/// the clip frame and on another tool; a click on the cloth keeps it on.
+#[test]
+fn draw_wrinkle_ends_on_esc_a_click_off_the_cloth_and_another_tool() {
+    let (ctx, mut app, id) = setup();
+    let inside = app
+        .new_shape(ShapeKind::Rect { rect: Rect::new(15.0, 15.0, 40.0, 30.0), radius: 0.0, corners: None })
+        .expect("rect");
+    app.place_inside(vec![inside], id);
+    let clip = app
+        .doc()
+        .all_layers()
+        .flat_map(|l| &l.shapes)
+        .find(|s| matches!(s.kind, ShapeKind::ClipFrame { .. }))
+        .map(|s| s.id)
+        .expect("a clip frame");
+    app.settings.cloth_tools = true;
+    app.toggle_clip_cloth(clip);
+    app.select(vec![clip]);
+    frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+    let on = app.view.to_screen(Point::new(35.0, 25.0));
+    let off = app.view.to_screen(Point::new(120.0, 120.0));
+
+    app.toggle_cloth_wrinkle_drawing(clip);
+    frame(&ctx, &mut app, vec![key(egui::Key::Escape, Modifiers::NONE)], Modifiers::NONE);
+    frame(&ctx, &mut app, vec![key_up(egui::Key::Escape, Modifiers::NONE)], Modifiers::NONE);
+    assert!(app.cloth_wrinkle_drawing.is_none(), "Esc");
+    assert_eq!(app.selection, vec![clip], "Esc keeps the selection");
+
+    app.toggle_cloth_wrinkle_drawing(clip);
+    click_at(&ctx, &mut app, on, Modifiers::NONE);
+    assert_eq!(app.cloth_wrinkle_drawing, Some(clip), "a click on the cloth");
+    click_at(&ctx, &mut app, off, Modifiers::NONE);
+    assert!(app.cloth_wrinkle_drawing.is_none(), "a click off it");
+
+    app.select(vec![clip]);
+    app.toggle_cloth_wrinkle_drawing(clip);
+    app.set_tool(Tool::Rectangle);
+    assert!(app.cloth_wrinkle_drawing.is_none(), "another tool");
+}
+/// A cloth's corner handle, outside its corner, is dragged with the mouse
+/// by both the Pick and the Shape tool: the corner slides along the
+/// frame's outline, and the frame itself neither moves nor scales.
+#[test]
+fn a_cloth_corner_handle_drags_with_the_mouse() {
+    for tool in [Tool::Pick, Tool::Shape] {
+        let (ctx, mut app, id) = setup();
+        let inside = app
+            .new_shape(ShapeKind::Rect {
+                rect: Rect::new(15.0, 15.0, 40.0, 30.0),
+                radius: 0.0,
+                corners: None,
+            })
+            .expect("rect");
+        app.place_inside(vec![inside], id);
+        let clip = app
+            .doc()
+            .all_layers()
+            .flat_map(|l| &l.shapes)
+            .find(|s| matches!(s.kind, ShapeKind::ClipFrame { .. }))
+            .map(|s| s.id)
+            .expect("a clip frame");
+        app.settings.cloth_tools = true;
+        app.toggle_clip_cloth(clip);
+        app.set_tool(tool);
+        app.select(vec![clip]);
+        app.snap.off = true;
+        frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        let before = bounds(&app, clip);
+        let s = app.doc().find_shape(clip).cloned().expect("clip");
+        let (_, h, corner) = app.cloth_corner_handles(&s)[0];
+        let from = app.view.to_screen(h);
+        // 15 mm along the bottom side, to the right.
+        let to = app.view.to_screen(h + Vec2::new(15.0, 0.0));
+        drag(&ctx, &mut app, from, to, Modifiers::NONE, Vec::new());
+        let s = app.doc().find_shape(clip).cloned().expect("clip");
+        let c = crate::cloth_edit::cloth_shape(&s).expect("cloth").corners[0];
+        let moved = s.transform * c;
+        assert!(
+            (moved - (corner + Vec2::new(15.0, 0.0))).hypot() < 1.0,
+            "{tool:?}: {corner:?} -> {moved:?}"
+        );
+        let after = bounds(&app, clip);
+        assert!((after.x0 - before.x0).abs() < 1e-6 && (after.x1 - before.x1).abs() < 1e-6, "{tool:?}");
+        assert!((after.y0 - before.y0).abs() < 1e-6 && (after.y1 - before.y1).abs() < 1e-6, "{tool:?}");
+    }
 }

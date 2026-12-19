@@ -98,6 +98,7 @@ pub fn page_to_svg_with(doc: &Document, page_index: usize, opts: &SvgOptions) ->
         flip,
         text: opts.text,
         fonts: Vec::new(),
+        named: std::collections::HashSet::new(),
     };
     let layers = doc.layers_drawn_for_page(page.id).unwrap_or_default();
     for layer in layers {
@@ -145,9 +146,25 @@ struct SvgCtx {
     text: SvgText,
     /// The fonts embedded so far, for the `@font-face` rules.
     fonts: Vec<text_out::EmbeddedFont>,
+    /// The ids given to clip paths and masks so far (see [`Self::own`]).
+    named: std::collections::HashSet<String>,
 }
 
 impl SvgCtx {
+    /// `id` for a clip path or a mask, or `id` with a number after it when
+    /// it is taken: a live effect draws an object in several parts that
+    /// all carry its id (the faces of a creased cloth), and parts sharing
+    /// one clip path were all cut to the same one.
+    fn own(&mut self, id: String) -> String {
+        let mut given = id.clone();
+        let mut n = 2;
+        while !self.named.insert(given.clone()) {
+            given = format!("{id}-{n}");
+            n += 1;
+        }
+        given
+    }
+
     /// The next id with `prefix`.
     fn next(&mut self, prefix: &str) -> String {
         self.next_grad += 1;
@@ -486,19 +503,20 @@ fn write_unlinked(
         // contents (inverted through a colour matrix); the frame is not
         // drawn.
         let id = shape.id.raw();
+        let mask_id = ctx.own(format!("mask{id}"));
         let mut fill_only = (**frame).clone();
         fill_only.stroke = None;
         let mut m = String::new();
         write_shape(&fill_only, symbols, transform, &mut m, defs, ctx, 3);
         let mut mask = format!(
-            "    <mask id=\"mask{id}\" maskUnits=\"userSpaceOnUse\" x=\"-100000\" y=\"-100000\" width=\"200000\" height=\"200000\">\n"
+            "    <mask id=\"{mask_id}\" maskUnits=\"userSpaceOnUse\" x=\"-100000\" y=\"-100000\" width=\"200000\" height=\"200000\">\n"
         );
         if om.invert {
             let _ = writeln!(
                 defs,
-                "    <filter id=\"maskinv{id}\"><feColorMatrix type=\"matrix\" values=\"-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0\"/></filter>"
+                "    <filter id=\"inv{mask_id}\"><feColorMatrix type=\"matrix\" values=\"-1 0 0 0 1 0 -1 0 0 1 0 0 -1 0 1 0 0 0 1 0\"/></filter>"
             );
-            let _ = writeln!(mask, "      <g filter=\"url(#maskinv{id})\">");
+            let _ = writeln!(mask, "      <g filter=\"url(#inv{mask_id})\">");
             mask.push_str(&m);
             mask.push_str("      </g>\n");
         } else {
@@ -511,7 +529,7 @@ fn write_unlinked(
         } else {
             String::new()
         };
-        let _ = writeln!(out, "{pad}<g id=\"{id}\" mask=\"url(#mask{id})\"{opacity}>");
+        let _ = writeln!(out, "{pad}<g id=\"{id}\" mask=\"url(#{mask_id})\"{opacity}>");
         for c in contents {
             write_shape(c, symbols, transform, out, defs, ctx, indent + 1);
         }
@@ -530,7 +548,7 @@ fn write_unlinked(
         let mut fill_only = (**frame).clone();
         fill_only.stroke = None;
         write_shape(&fill_only, symbols, transform, out, defs, ctx, indent);
-        let clip_id = format!("clip{}", shape.id.raw());
+        let clip_id = ctx.own(format!("clip{}", shape.id.raw()));
         let _ = writeln!(
             defs,
             "    <clipPath id=\"{clip_id}\"><path d=\"{}\"/></clipPath>",
@@ -1621,6 +1639,56 @@ pub(crate) mod tests {
             let outline = at("stroke=\"#00ff00\"");
             assert_eq!(outline < at("fill=\"#0000ff\""), behind, "{svg}");
             assert_eq!(outline < at("fill=\"#ff0000\""), behind, "{svg}");
+        }
+    }
+
+    /// The faces of a creased cloth are clip frames that share the cloth's
+    /// id: each is cut to its own outline, where all were cut to one.
+    #[test]
+    fn each_face_of_a_cloth_has_its_own_clip_path() {
+        use tracedraw_core::live::Effect;
+        use tracedraw_core::Point;
+        let rect = |id, rect| {
+            let mut s = Shape::new(id, ShapeKind::Rect { rect, radius: 0.0, corners: None });
+            s.fill = Fill::Solid(Color::WHITE);
+            s
+        };
+        for mask in [false, true] {
+            let mut doc = Document::default();
+            let layer = doc.pages[0].layers[0].id;
+            let r = Rect::new(0.0, 0.0, 40.0, 40.0);
+            let mut inside = rect(doc.ids_mut().shape(), r);
+            if mask {
+                let frame = rect(doc.ids_mut().shape(), r);
+                let kind = ShapeKind::ClipFrame { frame: Box::new(frame), contents: vec![inside] };
+                inside = Shape::new(doc.ids_mut().shape(), kind);
+                inside.opacity_mask = Some(tracedraw_core::document::OpacityMask { invert: true });
+            }
+            let frame = rect(doc.ids_mut().shape(), r);
+            let kind = ShapeKind::ClipFrame { frame: Box::new(frame), contents: vec![inside] };
+            let mut clip = Shape::new(doc.ids_mut().shape(), kind);
+            let middle = vec![Point::new(0.5, 0.0), Point::new(0.5, 1.0)];
+            clip.effects.push(Effect::Cloth {
+                cols: 4,
+                rows: 4,
+                moves: Vec::new(),
+                corners: None,
+                wrinkles: Vec::new(),
+                creases: vec![tracedraw_core::cloth::ClothCrease::straight(middle)],
+                faces: Vec::new(),
+                face_corners: Vec::new(),
+                backgrounds: Vec::new(),
+            });
+            doc.layer_mut(layer).unwrap().shapes.push(clip);
+            let svg = page_to_svg(&doc, 0);
+            let tag = if mask { "<mask id=\"" } else { "<clipPath id=\"" };
+            let ids: Vec<&str> = svg.split(tag).skip(1).filter_map(|t| t.split('"').next()).collect();
+            let one_each: std::collections::HashSet<&&str> = ids.iter().collect();
+            assert!(ids.len() >= 2, "{svg}");
+            assert_eq!(one_each.len(), ids.len(), "{svg}");
+            for id in &ids {
+                assert_eq!(svg.matches(&format!("=\"url(#{id})\"")).count(), 1, "{svg}");
+            }
         }
     }
 

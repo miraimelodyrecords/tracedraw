@@ -248,6 +248,7 @@ context.collapse_layer = "Ciutkan lapisan" # mt
 context.dimension_label_text = "Salin label sebagai teks"
 context.elastic_mode = "Mode Elastis"
 context.frame_empty_clip_frame = "Buat Bingkai Klip Kosong"
+context.frame_cloth = "Buat kain"
 context.frame_none = "Tanpa Bingkai"
 context.frame_text = "Buat Bingkai Teks Kosong"
 context.frame_type = "Jenis Bingkai"

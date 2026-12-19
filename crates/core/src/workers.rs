@@ -36,12 +36,14 @@ where
     F: FnOnce() -> T + Send + 'scope,
     T: Send + 'scope,
 {
+    // A draft stays one on the threads that help draw it.
+    let draft = crate::bitmap_warp::draft();
     let slot = Arc::new(Mutex::new(Some(f)));
     let theirs = Arc::clone(&slot);
     let started = std::thread::Builder::new().spawn_scoped(scope, move || {
         let f = theirs.lock().unwrap_or_else(|e| e.into_inner()).take();
         // The slot is filled until this thread takes it.
-        f.map(|f| f())
+        f.map(|f| crate::bitmap_warp::with_draft(draft, f))
     });
     match started {
         Ok(h) => ScopedTask::Thread(h),

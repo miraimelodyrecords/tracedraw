@@ -1391,9 +1391,14 @@ impl App {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(key, _)| key)
         };
-        let mut points: Vec<((ShapeId, usize), Point)> = self
-            .selected_shapes()
+        // The Pick tool takes a cloth's corner handles alone, and asks on
+        // every move of the pointer: the selection is neither copied nor
+        // looked through further than that.
+        let picking = matches!(self.tool, Tool::Pick | Tool::FreeformPick);
+        let selected = self.selected_rc();
+        let mut points: Vec<((ShapeId, usize), Point)> = selected
             .iter()
+            .filter(|_| !picking)
             .flat_map(|s| {
                 effect_nodes(s)
                     .into_iter()
@@ -1404,6 +1409,31 @@ impl App {
         let envelope_tool = self.tool == Tool::Envelope;
         if envelope_tool {
             points.retain(|((_, i), _)| is_mesh_envelope_node(*i));
+        }
+        // A cloth's points and handles only with its controls on.
+        let cloth_tools = self.settings.cloth_tools;
+        if !cloth_tools {
+            points.retain(|((_, i), _)| crate::cloth_edit::cloth_node_of(*i).is_none());
+        }
+        // A cloth's corner handles, for the Pick and Shape tools: each
+        // just outside its corner, off the frame's node there.
+        if cloth_tools && (picking || self.tool == Tool::Shape) {
+            for s in selected.iter().filter(|s| crate::cloth_edit::cloth_of(s).is_some()) {
+                points.extend(
+                    self.cloth_corner_handles(s)
+                        .into_iter()
+                        .map(|(i, h, _)| ((s.id, i), h)),
+                );
+                // Inside the cloth, the Shape tool's alone: the wrinkles'
+                // handles.
+                if self.tool == Tool::Shape {
+                    points.extend(
+                        crate::cloth_edit::wrinkle_handles(s)
+                            .into_iter()
+                            .map(|(i, h)| ((s.id, i), h)),
+                    );
+                }
+            }
         }
         // After the nodes: a node and a handle as near win the node.
         if let Some((id, i)) = self.selected_mesh_node().filter(|_| !envelope_tool) {
@@ -1433,10 +1463,36 @@ impl App {
     /// under the pointer where the drag is noticed a few pixels on, and
     /// the node follows the pointer, snapping where it lands (#2004,
     /// discussion #2073).
+    /// The Pick tool on a cloth's corner handle (just outside the corner):
+    /// the handle is dragged
+    /// (see [`Self::effect_node_input`]); returns true when handled.
+    pub fn cloth_corner_input(&mut self, response: &Response, p: Point) -> bool {
+        let dragging = self
+            .effect_node_drag
+            .is_some_and(|(_, i)| crate::cloth_edit::is_cloth_handle(i));
+        let press = response
+            .ctx
+            .input(|i| i.pointer.press_origin())
+            .map(|o| self.view.to_page(o))
+            .unwrap_or(p);
+        let under = |app: &Self, q: Point| app.effect_node_at(q).is_some();
+        if dragging || under(self, press) || under(self, p) {
+            return self.effect_node_input(response, p);
+        }
+        false
+    }
     pub fn effect_node_input(&mut self, response: &Response, p: Point) -> bool {
         // Checked before the click, which the second click of a
         // double-click also is.
         if response.double_clicked() {
+            // On a wrinkle's handle: the wrinkle goes.
+            if let Some((id, i)) = self.effect_node_at(p) {
+                if let Some(k) = crate::cloth_edit::cloth_wrinkle_of(i) {
+                    self.remove_clip_cloth_wrinkle(id, k);
+                    self.effect_node_drag = None;
+                    return true;
+                }
+            }
             // Double-click on a mesh node: the grid lines through it go,
             // as with Delete; a row or column could
             // not be taken out with the mouse (d#2889).
@@ -1517,7 +1573,7 @@ impl App {
                 let at = self
                     .doc()
                     .find_shape(id)
-                    .and_then(|s| effect_point(s, index))
+                    .and_then(|s| self.live_effect_point(s, index))
                     .unwrap_or(from);
                 self.effect_node_grab = at - from;
                 self.effect_node_drag = Some((id, index));
@@ -1595,11 +1651,48 @@ impl App {
             self.drag = Drag::Node { last: p };
             return;
         }
-        let Some(at) = effect_point(&s, index) else {
+        let Some(at) = self.live_effect_point(&s, index) else {
             return;
         };
-        let to = self.snap_point(p + self.effect_node_grab);
+        // A cloth's handles are not snapped: a corner goes onto the outline
+        // anyway, and a snap there only pulled it aside
+        // and left a guide line across the view.
+        let to = if crate::cloth_edit::is_cloth_handle(index) {
+            self.clear_live_guides();
+            p + self.effect_node_grab
+        } else {
+            self.snap_point(p + self.effect_node_grab)
+        };
         let delta = to - at;
+        // A cloth's corner handle (outside the corner, off the frame's
+        // nodes) moves its corner along: the corner slides
+        // along the frame's outline to the point nearest where it is
+        // taken, one undo step for the drag.
+        // A wrinkle's handle moves the whole wrinkle.
+        let cloth_move = |k: Option<usize>, ld: tracedraw_core::geometry::Vec2| match k {
+            Some(k) => crate::cloth_edit::move_cloth_corner(&s, k, ld),
+            None => crate::cloth_edit::cloth_wrinkle_of(index).and_then(|w| crate::cloth_edit::move_cloth_wrinkle(&s, w, ld)),
+        };
+        let corner = crate::cloth_edit::cloth_corner_of(index);
+        if crate::cloth_edit::is_cloth_handle(index) {
+            if delta.hypot() > 0.0 {
+                let inv = s.transform.inverse();
+                let ld = (inv * (Point::ZERO + delta)) - (inv * Point::ZERO);
+                if let Some(effects) = cloth_move(corner, ld) {
+                    if self.effect_node_stepped && self.engine.undo_label() == Some("Edit Effect")
+                    {
+                        let _ = self.engine.undo();
+                    }
+                    self.effect_node_stepped = true;
+                    let cmd = Command::SetEffects { shape: id, effects };
+                    if let Err(e) = self.engine.run_batch("Edit Effect", &[cmd]) {
+                        self.status = e.to_string();
+                    }
+                }
+            }
+            self.drag = Drag::Node { last: p };
+            return;
+        }
         // A colour point goes where it is dragged, one undo step too.
         let point = crate::mesh_tool::mesh_node_of(index)
             .filter(|_| !crate::color_points::point_nodes(&s).is_empty());
@@ -1753,6 +1846,8 @@ pub fn effect_nodes(s: &Shape) -> Vec<(usize, Point)> {
             out.push((MESH_ENVELOPE_BASE + k, s.transform * *q));
         }
     }
+    // A clip frame's cloth: its inner grid points, CLOTH_NODE_BASE + k.
+    out.extend(crate::cloth_edit::cloth_nodes(s));
     // The pins of a variable Gaussian blur, BLUR_PIN_BASE + k.
     for e in &s.effects {
         if let Effect::GaussianBlur { pins, .. } = e {
@@ -1829,6 +1924,10 @@ fn move_effect_node(effects: &mut [Effect], fill: &mut Fill, index: usize, d: Ve
         if let Fill::Mesh(m) = fill {
             m.move_handle(i, h, d);
         }
+        return;
+    }
+    if let Some(k) = crate::cloth_edit::cloth_node_of(index) {
+        crate::cloth_edit::pull_cloth_node(effects, k, d);
         return;
     }
     if is_mesh_envelope_node(index) {

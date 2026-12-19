@@ -2882,6 +2882,14 @@ fn clip_frame_page(app: &mut App, ui: &mut Ui) {
                 "options.extract_frees_frame_tip",
             ));
     }
+    // The cloth's controls, hidden at first; listed outside Advanced mode
+    // too, as nothing else shows that there is a cloth.
+    ui.separator();
+    ui.checkbox(&mut app.settings.cloth_tools, tr("options.cloth_tools"))
+        .rich_tip(crate::ui::tips::pair(
+            "options.cloth_tools",
+            "options.cloth_tools_tip",
+        ));
 }
 
 fn snapping_page(app: &mut App, ui: &mut Ui) {
@@ -10099,6 +10107,7 @@ mod tests {
         assert!(!entry("options.show_tooltips", OptionsPage::Display).advanced);
         assert!(!entry("options.crosshair_cursor", OptionsPage::Pick).advanced);
         assert!(!entry("options.wheel_action", OptionsPage::ZoomPan).advanced);
+        assert!(!entry("options.cloth_tools", OptionsPage::ClipFrame).advanced);
         assert!(entry("options.trim_last_cuts", OptionsPage::Edit).advanced);
         assert!(entry("options.pan_inertia", OptionsPage::ZoomPan).advanced);
         assert!(entry("options.marquee_touching", OptionsPage::Pick).advanced);

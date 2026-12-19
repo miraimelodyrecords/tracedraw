@@ -318,6 +318,13 @@ fn trim_contents(contents: &mut [Shape], parent: Affine, frame: &tracedraw_core:
 /// Trim the pictures inside every clip frame of `s`. True when one
 /// changed.
 fn trim_shape(s: &mut Shape) -> bool {
+    // On a cloth a picture is bent before the frame cuts it: what lies
+    // outside the frame while flat may show. The clip frames inside are
+    // still trimmed, each to its own frame.
+    let cloth = s
+        .effects
+        .iter()
+        .any(|e| matches!(e, tracedraw_core::live::Effect::Cloth { .. }));
     match &mut s.kind {
         ShapeKind::Group { children } => {
             let mut changed = false;
@@ -330,7 +337,11 @@ fn trim_shape(s: &mut Shape) -> bool {
             // The frame and the contents share the clip frame's space.
             let outline = frame.page_path();
             let mut changed = trim_shape(frame);
-            if !outline.elements().is_empty() {
+            if cloth {
+                for c in contents {
+                    changed |= trim_shape(c);
+                }
+            } else if !outline.elements().is_empty() {
                 changed |= trim_contents(contents, Affine::IDENTITY, &outline);
             }
             changed
@@ -473,6 +484,54 @@ mod tests {
         // Every pixel inside: nothing to do.
         let all = Rect::new(-1.0, -1.0, 41.0, 21.0).to_path(0.01);
         assert!(mask_picture(&pic, &all).is_none());
+    }
+
+    /// A picture on a cloth keeps its pixels: bent, those outside the
+    /// frame while flat may show (a wall laid on a box lost the far side
+    /// in SVG and PDF).
+    #[test]
+    fn a_picture_on_a_cloth_is_not_trimmed() {
+        let mut doc = cropped_doc(picture(1));
+        let cloth = tracedraw_core::live::Effect::Cloth {
+            cols: 4,
+            rows: 4,
+            moves: Vec::new(),
+            corners: None,
+            wrinkles: Vec::new(),
+            creases: Vec::new(),
+            faces: Vec::new(),
+            face_corners: Vec::new(),
+            backgrounds: Vec::new(),
+        };
+        doc.pages[0].layers[0].shapes[0].effects.push(cloth.clone());
+        let out = trim_framed_pictures(&doc, None);
+        assert_eq!(pixels(framed_picture(&out, 0)).1.width(), 4);
+        // A crop frame lying on the cloth still hides what it crops.
+        let mut doc = cropped_doc(picture(1));
+        let shapes = &mut doc.pages[0].layers[0].shapes;
+        let crop = shapes.remove(0);
+        let mut frame = Shape::new(
+            ShapeId(4),
+            ShapeKind::Path {
+                path: Rect::new(0.0, 0.0, 100.0, 40.0).to_path(0.01),
+                closed: true,
+            },
+        );
+        frame.fill = Fill::None;
+        let mut on = Shape::new(
+            ShapeId(5),
+            ShapeKind::ClipFrame {
+                frame: Box::new(frame),
+                contents: vec![crop],
+            },
+        );
+        on.effects.push(cloth);
+        shapes.push(on);
+        let out = trim_framed_pictures(&doc, None);
+        let ShapeKind::ClipFrame { contents, .. } = &framed_picture(&out, 0).kind else {
+            panic!("the crop frame");
+        };
+        assert_eq!(pixels(&contents[0]).1.width(), 2);
     }
 
     /// The picture cropped as the Crop tool frames it: a clip frame of

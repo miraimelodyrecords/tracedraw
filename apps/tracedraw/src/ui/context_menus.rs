@@ -212,6 +212,7 @@ macro_rules! object_items {
             "context.frame_type",
             "context.frame_none",
             "context.frame_empty_clip_frame",
+            "context.frame_cloth",
             "context.frame_text",
             "menu.object.symmetry_create",
             "context.collapse_layer",

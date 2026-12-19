@@ -2669,10 +2669,47 @@ pub struct App {
     pub effect_node_drag: Option<(ShapeId, usize)>,
     /// A step of the effect node drag under way is on the undo list.
     pub effect_node_stepped: bool,
+    /// Objects on a cloth being moved: the cloth clip frame they lie in and
+    /// how far the drawing holds them moved now (a step undone and run
+    /// again as the pointer goes), so they bend along the cloth as they
+    /// go (see `cloth_edit`).
+    pub cloth_move_live: Option<(ShapeId, Vec2)>,
+    /// A cloth changed by a drag just let go (objects moved on it or
+    /// dropped into it), a part of the page beside it to cover too (where
+    /// dropped objects were) and when: its quick picture stays until the
+    /// page's picture shows the change, or for a few seconds at most. The
+    /// page's picture of before showed in between, the objects back where
+    /// they were for a moment.
+    pub effect_preview_hold: std::cell::Cell<Option<(ShapeId, Option<Rect>, web_time::Instant)>>,
     /// How far the dragged effect node (or mesh handle) lay from the
     /// press, on the page: it keeps that offset from the pointer and
     /// snaps where it lands (discussion #2073).
     pub effect_node_grab: tracedraw_core::geometry::Vec2,
+    /// The clip frame whose cloth a drag draws a wrinkle on (Draw Wrinkle
+    /// in the clip frame bar), and the points of the one being drawn.
+    pub cloth_wrinkle_drawing: Option<ShapeId>,
+    pub cloth_wrinkle_stroke: Vec<tracedraw_core::geometry::Point>,
+    /// While an Alt drag of Draw Wrinkle takes wrinkles away: those the
+    /// pointer has passed over, taken away when it lets go.
+    pub cloth_wrinkle_erase: Option<Vec<usize>>,
+    /// Whether the drag of `cloth_wrinkle_drawing` draws a crease (Draw
+    /// Crease) rather than a wrinkle; Alt then takes creases away.
+    pub cloth_drawing_creases: bool,
+    /// The crease being drawn with the pen (Draw Crease): its points on
+    /// the page, the control point bending each stretch between them (none:
+    /// straight), and the handle the last point was dragged out with, which
+    /// bends the stretch that follows.
+    pub cloth_pen: Vec<tracedraw_core::geometry::Point>,
+    pub cloth_pen_bends: Vec<Option<tracedraw_core::geometry::Point>>,
+    pub cloth_pen_out: Option<tracedraw_core::geometry::Vec2>,
+    /// The menu naming a face of a cloth, while open.
+    pub cloth_face_menu: Option<crate::cloth_edit::FaceMenu>,
+    /// While a drag with Draw Crease on moves a point of a crease or bends
+    /// one of its stretches: which, and where the pointer has it.
+    pub cloth_crease_grab: Option<crate::cloth_edit::CreaseGrab>,
+    /// The corner of a cloth's face a drag is moving, while Draw Crease is
+    /// on.
+    pub cloth_corner_grab: Option<crate::cloth_edit::FaceCornerGrab>,
     /// The dockers of the default column (at the right; `docker_tab` is
     /// the one in front, `show_dockers` whether the column is open).
     pub open_dockers: Vec<DockerTab>,
@@ -4476,7 +4513,19 @@ impl App {
             font_filter: String::new(),
             effect_node_drag: None,
             effect_node_stepped: false,
+            cloth_move_live: None,
+            effect_preview_hold: std::cell::Cell::new(None),
             effect_node_grab: tracedraw_core::geometry::Vec2::ZERO,
+            cloth_wrinkle_drawing: None,
+            cloth_wrinkle_stroke: Vec::new(),
+            cloth_wrinkle_erase: None,
+            cloth_drawing_creases: false,
+            cloth_pen: Vec::new(),
+            cloth_pen_bends: Vec::new(),
+            cloth_pen_out: None,
+            cloth_face_menu: None,
+            cloth_crease_grab: None,
+        cloth_corner_grab: None,
             open_dockers: DockerTab::default_strip(),
             left_dockers: Vec::new(),
             left_tab: DockerTab::Hints,
@@ -8122,6 +8171,7 @@ impl App {
         if self.tool != tool {
             self.zoom_one_shot = false;
             self.eyedropper_one_shot = false;
+            self.stop_cloth_wrinkle_drawing();
             self.end_free_transform_group();
             self.finish_curve();
             self.finish_text();
@@ -12797,9 +12847,30 @@ impl App {
                 });
             }
         }
+        // A cloth shaped while empty (Frame Type > Create Cloth): the first
+        // contents put in become its background, spread corner to corner
+        // over it, as when the cloth is turned on over contents; what is
+        // put in later is a sticker, lying where it was put.
+        let empty_cloth = self.doc().find_shape(frame).is_some_and(|s| {
+            matches!(&s.kind, ShapeKind::ClipFrame { contents, .. } if contents.is_empty())
+                && crate::cloth_edit::cloth_shape(s).is_some()
+        });
         cmds.push(Command::PlaceInside { contents, frame });
         if let Err(e) = self.engine.run_batch("Place Inside Frame", &cmds) {
             self.status = format!("ClipFrame: {e}");
+            return;
+        }
+        if empty_cloth {
+            let fit = self.doc().find_shape(frame).and_then(|s| {
+                let c = crate::cloth_edit::cloth_shape(s)?;
+                let page = self.doc().shape_on_page(frame)?.transform;
+                Some(crate::cloth_edit::cloth_background_commands(s, page, &c))
+            });
+            if let Some(fit) = fit.filter(|f| !f.is_empty()) {
+                if let Err(e) = self.engine.amend_batch("Place Inside Frame", &fit) {
+                    self.status = format!("ClipFrame: {e}");
+                }
+            }
         }
     }
 

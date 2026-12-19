@@ -248,6 +248,7 @@ context.collapse_layer = "लेयर समेटें" # mt
 context.dimension_label_text = "लेबल को टेक्स्ट के रूप में कॉपी करें"
 context.elastic_mode = "इलास्टिक मोड"
 context.frame_empty_clip_frame = "खाली क्लिप फ़्रेम बनाएँ"
+context.frame_cloth = "कपड़ा बनाएँ"
 context.frame_none = "कोई फ़्रेम नहीं"
 context.frame_text = "खाली टेक्स्ट फ़्रेम बनाएँ"
 context.frame_type = "फ़्रेम का प्रकार"

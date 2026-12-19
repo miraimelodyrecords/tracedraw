@@ -94,6 +94,7 @@ mod effect_line;
 mod effect_line_tests;
 mod effects_ui;
 mod encode;
+mod cloth_edit;
 mod envelope_edit;
 mod envelope_shapes;
 mod export;

@@ -248,6 +248,7 @@ context.collapse_layer = "Свернуть слой" # mt
 context.dimension_label_text = "Копировать подпись как текст"
 context.elastic_mode = "Эластичный режим"
 context.frame_empty_clip_frame = "Создать пустую рамку обрезки"
+context.frame_cloth = "Создать ткань"
 context.frame_none = "Без рамки"
 context.frame_text = "Создать пустую текстовую рамку"
 context.frame_type = "Тип рамки"

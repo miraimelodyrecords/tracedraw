@@ -248,6 +248,7 @@ context.collapse_layer = "Replier le calque" # mt
 context.dimension_label_text = "Copier l'étiquette en texte"
 context.elastic_mode = "Mode élastique"
 context.frame_empty_clip_frame = "Créer un cadre de découpe vide"
+context.frame_cloth = "Créer un tissu"
 context.frame_none = "Aucun cadre"
 context.frame_text = "Créer un cadre de texte vide"
 context.frame_type = "Type de cadre"

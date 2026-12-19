@@ -165,6 +165,11 @@ pub fn crop_handle_icon(which: usize) -> egui::CursorIcon {
 /// take the parts away: Alt held (`alt`) against the Delete mode, with
 /// Options > Display > the minus choice on (#4934). Other pointers stay.
 pub fn with_builder_minus(app: &App, cursor: ToolCursor, alt: bool) -> ToolCursor {
+    // Draw Wrinkle with Alt takes wrinkles away: the cross hair with the
+    // minus.
+    if app.cloth_wrinkle_drawing.is_some() && cursor == ToolCursor::Badge(Tool::Freehand) {
+        return if alt || app.cloth_wrinkle_erase.is_some() { ToolCursor::BuilderMinus } else { cursor };
+    }
     let removes = alt != app.builder.delete_mode;
     if app.settings.builder_minus_cursor
         && removes
@@ -392,6 +397,11 @@ pub fn for_tool_with_ctrl(
     }
     if app.import_placing.is_some() {
         return ToolCursor::PlaceCorner;
+    }
+    // Draw Wrinkle (the clip frame bar): a drag draws, whatever the tool,
+    // so the pointer is the freehand cross hair.
+    if app.cloth_wrinkle_drawing.is_some() {
+        return ToolCursor::Badge(Tool::Freehand);
     }
     if app.pending_clip_frame
         || app.pending_order.is_some()

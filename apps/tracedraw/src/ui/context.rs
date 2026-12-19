@@ -1212,6 +1212,14 @@ fn object_menu_for(app: &mut App, ui: &mut Ui, close: &mut bool, source: Option<
                             app.objects_to_clip_frames();
                         }
                     }
+                    "context.frame_cloth" => {
+                        // Off at first (Options > Clip Frames).
+                        if app.settings.cloth_tools
+                            && ci(ui, close, "context.frame_cloth", "", framable)
+                        {
+                            app.objects_to_cloths();
+                        }
+                    }
                     "context.frame_text" => {
                         if ci(
                             ui,

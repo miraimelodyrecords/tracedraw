@@ -7268,6 +7268,42 @@ mod empty_context_submenu_tests {
     use super::*;
     use crate::ui::context_menu_filter::{Preferences, Scope};
 
+    /// Frame Type > Create Cloth is there only with the cloth's option on.
+    #[test]
+    fn create_cloth_is_in_the_menu_only_with_its_option_on() {
+        for on in [false, true] {
+            let mut app = App::headless();
+            app.settings.cloth_tools = on;
+            let id = app
+                .new_shape(tracedraw_core::ShapeKind::Rect {
+                    rect: tracedraw_core::Rect::new(0.0, 0.0, 10.0, 10.0),
+                    radius: 0.0,
+                    corners: None,
+                })
+                .expect("rectangle");
+            app.select(vec![id]);
+            app.set_tool(crate::tools::Tool::Pick);
+            let at = tracedraw_core::Point::new(5.0, 5.0);
+            app.context_menu = Some((egui::pos2(30.0, 30.0), at));
+            let run = |app: &mut App, key: &str| {
+                let ctx = crate::theme::ui_context();
+                let _guard = invoke::Guard;
+                invoke::start_trigger(key);
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    crate::ui::context::menu_items(app, ui, &mut false);
+                });
+                out.textures_delta.clear();
+                invoke::finish().1
+            };
+            assert_eq!(run(&mut app, "context.frame_cloth"), on);
+            assert_eq!(app.clip_cloth(id).is_some(), on);
+            if !on {
+                // The rows beside it are there as ever.
+                assert!(run(&mut app, "context.frame_empty_clip_frame"));
+            }
+        }
+    }
+
     fn draw(
         context: &egui::Context,
         preferences: &Preferences,
@@ -7295,6 +7331,7 @@ mod empty_context_submenu_tests {
                 &[
                     "context.frame_none",
                     "context.frame_empty_clip_frame",
+                    "context.frame_cloth",
                     "context.frame_text",
                 ],
             ),

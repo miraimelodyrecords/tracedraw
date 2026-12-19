@@ -341,7 +341,7 @@ fn exact(key: &str) -> Option<Src> {
         "toolbar.clear_shadow" | "shadow.break_apart" | "context.edit_shadow" => Src::Tool(Tool::DropShadow),
         "toolbar.clear_inner_shadow" => Src::Tool(Tool::InnerShadow),
         "toolbar.clear_block_shadow" => Src::Tool(Tool::BlockShadow),
-        "toolbar.clear_mesh" | "envelope.add_mesh" => Src::Tool(Tool::MeshFill),
+        "toolbar.clear_mesh" | "envelope.add_mesh" | "clip.cloth" => Src::Tool(Tool::MeshFill),
         "toolbar.clear_transparency" | "transparency.edit" => Src::Tool(Tool::Transparency),
         "contour.clear" | "contour.copy_from" => Src::Tool(Tool::Contour),
         "extrude.clear" | "extrude.space_menu" => Src::Tool(Tool::Extrude),

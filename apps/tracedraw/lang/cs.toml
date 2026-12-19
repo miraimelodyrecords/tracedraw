@@ -248,6 +248,7 @@ context.collapse_layer = "Sbalit vrstvu" # mt
 context.dimension_label_text = "Kopírovat popisek jako text"
 context.elastic_mode = "Elastický režim"
 context.frame_empty_clip_frame = "Vytvořit prázdný ořezový rámeček"
+context.frame_cloth = "Vytvořit látku"
 context.frame_none = "Bez rámečku"
 context.frame_text = "Vytvořit prázdný textový rámeček"
 context.frame_type = "Typ rámečku"

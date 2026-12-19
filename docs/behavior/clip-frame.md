@@ -194,6 +194,24 @@ in place and lock work as for any clip frame. One undo step each.
   frame becomes one holding nothing, in place (turned or not), as Place
   Inside Frame with no contents does; one undo step. Pale when nothing
   selected can become one.
+- Create Cloth (only with Options > Clip Frames > Show the cloth controls
+  on, off at first): as Create Empty Clip Frame, the clip frame lying on a
+  cloth too (one undo step). Its grid, corners, creases and wrinkles can
+  be shaped while it holds nothing, a checkerboard bent as the cloth
+  bends showing on screen meanwhile (not printed or exported). The first
+  contents put in become its background, laid on it corner to corner, in
+  the same undo step as Place Inside Frame; what is put in later is a
+  sticker, keeping its size and place. The shaping stays when contents
+  change. See `cloth.md`.
+- Background and Sticker (clip frame bar, objects inside a cloth
+  picked, with the same option on): a background is spread over the cloth corner to corner and,
+  with creases, printed on the box's net as one sheet, cut where the net
+  is cut; a sticker keeps its size and place and folds from the face it
+  lies on onto the faces beside it, unbroken over every edge (one larger
+  than its face is printed on the net). A click on the other button
+  switches the picked objects, one undo step; a background made a
+  sticker goes back to the size and place it had. Turning Cloth on over
+  contents makes them its background.
 - No Frame: each selected empty clip frame becomes the object it was
   made from, with its id; one undo step. Pale without one. Also on
   Object > Clip to Frame, so it can take a shortcut in Options >

@@ -377,6 +377,8 @@ const CANVAS_MARGIN_POINTS: f32 = 24.0;
 pub fn draw_canvas(app: &App, painter: &Painter, rect: ERect) {
     let view = &app.view;
     let preview = match &app.drag {
+        // Objects on a cloth are moved in the drawing itself as they go.
+        Drag::Move { .. } if app.cloth_move_live.is_some() => None,
         Drag::Move { total, .. } if total.hypot() > 0.0 => Some(Affine::translate(*total)),
         d @ (Drag::Scale { .. } | Drag::Rotate { .. } | Drag::Skew { .. }) => {
             app.preview_transform_of(d)
@@ -2084,18 +2086,33 @@ fn draw_drop_frame(app: &App, painter: &Painter) {
         return;
     };
     let accent = Tokens::ACCENT;
-    for (pts, closed) in flatten(&s.page_path(), &app.view) {
+    // A cloth shows its outline alone, thick on a white halo: the tint is
+    // filled as a convex shape, and a hollow in the outline (a flag, a box
+    // seen from the side) would show tinted wedges outside it.
+    let cloth = crate::cloth_edit::cloth_of(s).is_some();
+    let halo = EStroke::new(4.0, Color32::from_white_alpha(200));
+    for (mut pts, closed) in flatten(&s.page_path(), &app.view) {
         if pts.len() < 2 {
             continue;
         }
-        if closed {
-            painter.add(egui::Shape::convex_polygon(
-                pts.clone(),
-                accent.gamma_multiply(0.25),
-                EStroke::NONE,
-            ));
+        if !cloth {
+            if closed {
+                painter.add(egui::Shape::convex_polygon(
+                    pts.clone(),
+                    accent.gamma_multiply(0.25),
+                    EStroke::NONE,
+                ));
+            }
+            painter.add(egui::Shape::line(pts, EStroke::new(1.5, accent)));
+            continue;
         }
-        painter.add(egui::Shape::line(pts, EStroke::new(1.5, accent)));
+        if closed {
+            if let Some(first) = pts.first().copied() {
+                pts.push(first);
+            }
+        }
+        painter.add(egui::Shape::line(pts.clone(), halo));
+        painter.add(egui::Shape::line(pts, EStroke::new(2.0, accent)));
     }
     let Some(p) = app.pointer_page else {
         return;
@@ -6370,6 +6387,384 @@ fn mesh_edge_points(edge: kurbo::CubicBez, view: &View) -> Vec<Pos2> {
     points
 }
 
+/// The grid of each selected clip frame that lies on a cloth, bent as the
+/// cloth bends it, with any tool, in the colour the settings give (green
+/// at first): thin lines over the contents, the cloth's edge stronger,
+/// and a set square just outside each of its four corners, where the
+/// corners of the contents go (its inner points are dragged with the
+/// Shape tool). Off in the clip frame bar, to see the contents alone. A cloth that holds
+/// nothing yet shows a checkerboard bent as it bends, grid on or off, so
+/// it can be shaped before anything is put in it.
+pub fn draw_cloth_grids(app: &App, painter: &Painter) {
+    // The cloth's controls are off at first (Options > Clip Frames).
+    if !app.settings.cloth_tools {
+        return;
+    }
+    let color = to_color32(app.settings.cloth_grid_color);
+    let halo = Color32::from_white_alpha(150);
+    let inner = EStroke::new(1.0, color.gamma_multiply(0.75));
+    let edge = EStroke::new(1.5, color);
+    for s in app.selected_rc().iter() {
+        let Some(cloth) = crate::cloth_edit::cloth_shape(s) else {
+            continue;
+        };
+        if matches!(&s.kind, ShapeKind::ClipFrame { contents, .. } if contents.is_empty()) {
+            draw_cloth_checker(app, painter, s, &cloth, color);
+        }
+        if !app.settings.cloth_grid {
+            continue;
+        }
+        let (rows, cols) = (cloth.rows as usize, cloth.cols as usize);
+        // Enough points a cell that the lines bend smoothly at this zoom:
+        // one every few pixels along the cloth's longer side on screen,
+        // however few the cells (a coarse grid showed straight pieces).
+        let b = cloth.bounds;
+        let corners = [
+            Point::new(b.x0, b.y0),
+            Point::new(b.x1, b.y0),
+            Point::new(b.x0, b.y1),
+        ]
+        .map(|q| app.view.to_screen(s.transform * q));
+        let across = corners[0].distance(corners[1]).max(corners[0].distance(corners[2]));
+        let cells = cols.max(rows).max(1);
+        let steps = ((across / 4.0) as usize / cells).clamp(4, 64);
+        let lines = cloth.grid_lines(steps);
+        let screen = |line: &[tracedraw_core::geometry::Point]| -> Vec<egui::Pos2> {
+            no_repeats(line.iter().map(|q| app.view.to_screen(s.transform * *q)))
+        };
+        // Rows come first (0..=rows), then columns (0..=cols).
+        let on_edge = |k: usize| k == 0 || k == rows || k == rows + 1 || k == rows + 1 + cols;
+        for (k, line) in lines.iter().enumerate() {
+            if !on_edge(k) {
+                painter.add(egui::Shape::line(screen(line), inner));
+            }
+        }
+        // The edge over the inner lines, on a light halo so it shows on
+        // dark contents too.
+        for (k, line) in lines.iter().enumerate() {
+            if on_edge(k) {
+                let pts = screen(line);
+                painter.add(egui::Shape::line(pts.clone(), EStroke::new(3.5, halo)));
+                painter.add(egui::Shape::line(pts, edge));
+            }
+        }
+
+        // The wrinkles: a dotted line each, along where they draw in.
+        // With Draw Wrinkle and Alt, those an Alt click or drag would take
+        // away in red.
+        let drawing_here = app.cloth_wrinkle_drawing == Some(s.id);
+        let creasing = app.cloth_drawing_creases;
+        let mut going: Vec<usize> = Vec::new();
+        if drawing_here {
+            if let Some(hit) = &app.cloth_wrinkle_erase {
+                going.clone_from(hit);
+            } else if painter.ctx().input(|i| i.modifiers.alt) {
+                let reach = 8.0 / app.view.zoom.max(1e-6) as f64;
+                let near = |p| {
+                    if creasing {
+                        crate::cloth_edit::crease_near(s, &[p], reach)
+                    } else {
+                        crate::cloth_edit::wrinkle_near(s, &[p], reach)
+                    }
+                };
+                if let Some(k) = app.pointer_page.and_then(near) {
+                    going.push(k);
+                }
+            }
+        }
+        let away = Color32::from_rgb(220, 50, 50);
+        // The creases: a line each over a halo; one that meets nothing at
+        // an end, and so splits no face, dashed in red.
+        for (k, line) in cloth.crease_lines().iter().enumerate() {
+            let pts = screen(line);
+            if creasing && going.contains(&k) {
+                painter.add(egui::Shape::line(pts.clone(), EStroke::new(5.0, halo)));
+                painter.add(egui::Shape::line(pts, EStroke::new(3.0, away)));
+            } else if cloth.crease_is_kept(k) {
+                painter.add(egui::Shape::line(pts.clone(), EStroke::new(4.5, halo)));
+                painter.add(egui::Shape::line(pts, EStroke::new(2.0, color)));
+            } else {
+                painter.add(egui::Shape::line(pts.clone(), EStroke::new(4.0, halo)));
+                painter.extend(egui::Shape::dashed_line(&pts, EStroke::new(2.0, away), 6.0, 4.0));
+            }
+        }
+        for (k, line) in cloth.wrinkle_lines().iter().enumerate() {
+            let pts = screen(line);
+            if !creasing && going.contains(&k) {
+                painter.add(egui::Shape::line(pts.clone(), EStroke::new(4.0, halo)));
+                painter.extend(egui::Shape::dotted_line(&pts, away, 5.0, 2.0));
+            } else {
+                painter.extend(egui::Shape::dotted_line(&pts, color, 5.0, 1.3));
+            }
+        }
+        // While Draw Crease is on, each face's label: the name given it
+        // (filled), the one suggested (pale, with a question mark), or a
+        // pale Name; the face under the pointer, or whose menu is open,
+        // tinted.
+        if drawing_here && creasing && cloth.faces() > 0 && app.cloth_wrinkle_erase.is_none() {
+            let lit = match app.cloth_face_menu.filter(|m| m.clip == s.id) {
+                Some(m) => Some(m.face),
+                None if s.transform.determinant().abs() > 1e-12 => {
+                    app.pointer_page.and_then(|p| cloth.face_at(s.transform.inverse() * p))
+                }
+                None => None,
+            };
+            if let Some(k) = lit {
+                let pts = screen(cloth.face_outline(k));
+                if pts.len() >= 3 {
+                    painter.add(egui::Shape::convex_polygon(pts, color.gamma_multiply(0.18), EStroke::new(2.0, color)));
+                }
+            }
+            for l in crate::cloth_edit::face_labels(s) {
+                let (text, solid) = match (l.name, l.guess) {
+                    (Some(n), _) => (crate::i18n::tr(crate::cloth_edit::face_name_key(n)), true),
+                    (None, Some(g)) => (format!("{}?", crate::i18n::tr(crate::cloth_edit::face_name_key(g))), false),
+                    (None, None) => (crate::i18n::tr("clip.cloth_face_name"), false),
+                };
+                let ink = if solid { Color32::WHITE } else { color };
+                let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), ink);
+                let c = app.view.to_screen(l.at);
+                let rect = egui::Rect::from_center_size(c, galley.size() + egui::vec2(14.0, 6.0));
+                let fill = if solid { color } else { Color32::from_white_alpha(225) };
+                painter.rect(rect, 9.0, fill, EStroke::new(1.5, color), egui::StrokeKind::Middle);
+                painter.galley(rect.center() - galley.size() / 2.0, galley, ink);
+            }
+        }
+        // Draw Crease's pen: the points of each crease drawn with it (a
+        // small square each, the one under the pointer larger), the crease
+        // a drag is changing as it will be, and the crease being drawn with
+        // the stretch to the pointer.
+        if drawing_here && creasing && app.cloth_wrinkle_erase.is_none() {
+            let page_line = |pts: &[tracedraw_core::geometry::Point]| -> Vec<egui::Pos2> {
+                no_repeats(pts.iter().map(|p| app.view.to_screen(*p)))
+            };
+            let creases = crate::cloth_edit::creases_on_page(s);
+            let reach = 8.0 / app.view.zoom.max(1e-6) as f64;
+            let alt = painter.ctx().input(|i| i.modifiers.alt);
+            let free = app.cloth_pen.is_empty() && app.cloth_crease_grab.is_none() && app.cloth_corner_grab.is_none() && !alt;
+            let under = free
+                .then(|| app.pointer_page.and_then(|p| crate::cloth_edit::crease_part_at(s, p, reach)))
+                .flatten();
+            // The corners of the face under the pointer that can be moved
+            // by hand (a small circle each, the one under the pointer
+            // larger), and the one a drag is moving where it will be.
+            let corner_under = free
+                .then(|| app.pointer_page.and_then(|p| crate::cloth_edit::face_corner_at(s, p, reach)))
+                .flatten()
+                .filter(|_| !matches!(under, Some((_, crate::cloth_edit::CreasePart::Point(_)))));
+            let lit_face = app.pointer_page.and_then(|p| {
+                (s.transform.determinant().abs() > 1e-12).then(|| cloth.face_at(s.transform.inverse() * p)).flatten()
+            });
+            let crease_points: Vec<_> = creases.iter().flat_map(|c| c.points.iter().copied()).collect();
+            let corners = crate::cloth_edit::face_corners_on_page(s);
+            if free {
+                for (k, four) in corners.iter().enumerate() {
+                    for (i, q) in four.iter().enumerate() {
+                        let big = corner_under == Some((k, i));
+                        let shown = big || (lit_face == Some(k) && corner_under.is_none_or(|(f, _)| f == k));
+                        if !shown || crease_points.iter().any(|c| (*c - *q).hypot() <= reach) {
+                            continue;
+                        }
+                        let r = if big { 6.0 } else { 4.5 };
+                        painter.circle(app.view.to_screen(*q), r, Color32::WHITE, EStroke::new(1.5, color));
+                    }
+                }
+            }
+            if let Some(g) = app.cloth_corner_grab.filter(|g| g.clip == s.id) {
+                if let Some(q) = crate::cloth_edit::face_corner_moved(s, g) {
+                    let pts = screen(cloth.face_outline(g.face));
+                    if pts.len() >= 3 {
+                        painter.add(egui::Shape::closed_line(pts, EStroke::new(2.0, color)));
+                    }
+                    painter.circle(app.view.to_screen(q), 6.0, color, EStroke::new(1.5, halo));
+                }
+            }
+            for (k, c) in creases.iter().enumerate() {
+                if c.points.len() > 24 && c.bends.is_empty() {
+                    continue;
+                }
+                for (i, q) in c.points.iter().enumerate() {
+                    let big = under == Some((k, crate::cloth_edit::CreasePart::Point(i)));
+                    let r = if big { 5.0 } else { 3.5 };
+                    let rect = egui::Rect::from_center_size(app.view.to_screen(*q), egui::vec2(2.0 * r, 2.0 * r));
+                    painter.rect(rect, 0.0, Color32::WHITE, EStroke::new(1.5, color), egui::StrokeKind::Middle);
+                }
+            }
+            if let Some((k, crate::cloth_edit::CreasePart::Stretch(i))) = under {
+                if let Some(c) = creases.get(k) {
+                    let line: Vec<_> = (0..=24).filter_map(|j| c.at(i, j as f64 / 24.0)).collect();
+                    painter.add(egui::Shape::line(page_line(&line), EStroke::new(4.0, color)));
+                }
+            }
+            if let Some(g) = app.cloth_crease_grab.filter(|g| g.clip == s.id) {
+                if let Some(c) = creases.get(g.crease) {
+                    let moved = crate::cloth_edit::crease_moved(c, g.part, g.to);
+                    let pts = page_line(&moved.line());
+                    painter.add(egui::Shape::line(pts.clone(), EStroke::new(4.5, halo)));
+                    painter.add(egui::Shape::line(pts, EStroke::new(2.0, color)));
+                    if let crate::cloth_edit::CreasePart::Stretch(_) = g.part {
+                        painter.circle(app.view.to_screen(g.to), 4.0, color, EStroke::new(1.5, halo));
+                    }
+                }
+            }
+            if !app.cloth_pen.is_empty() {
+                let mut pen = tracedraw_core::cloth::ClothCrease {
+                    points: app.cloth_pen.clone(),
+                    bends: app.cloth_pen_bends.clone(),
+                };
+                // The stretch to the pointer, bent by the last point's
+                // handle, while no drag is putting a point.
+                let dragging = painter.ctx().input(|i| i.pointer.primary_down());
+                if let (Some(p), false) = (app.pointer_page, dragging) {
+                    let last = app.cloth_pen[app.cloth_pen.len() - 1];
+                    pen.bends.resize(pen.points.len() - 1, None);
+                    pen.bends.push(app.cloth_pen_out.map(|d| last + d));
+                    pen.points.push(p);
+                }
+                let pts = page_line(&pen.line());
+                if pts.len() > 1 {
+                    painter.add(egui::Shape::line(pts.clone(), EStroke::new(4.5, halo)));
+                    painter.add(egui::Shape::line(pts, EStroke::new(2.0, color)));
+                }
+                for q in &app.cloth_pen {
+                    let rect = egui::Rect::from_center_size(app.view.to_screen(*q), egui::vec2(7.0, 7.0));
+                    painter.rect(rect, 0.0, color, EStroke::new(1.5, halo), egui::StrokeKind::Middle);
+                }
+                // The handle the last point was dragged out with.
+                if let (Some(d), Some(&last)) = (app.cloth_pen_out, app.cloth_pen.last()) {
+                    let (a, b) = (app.view.to_screen(last - d), app.view.to_screen(last + d));
+                    painter.line_segment([a, b], EStroke::new(1.0, color));
+                    painter.circle(a, 3.0, Color32::WHITE, EStroke::new(1.0, color));
+                    painter.circle(b, 3.0, Color32::WHITE, EStroke::new(1.0, color));
+                }
+            }
+        }
+        // The one being drawn, as the pointer goes.
+        if drawing_here && app.cloth_wrinkle_erase.is_none() && app.cloth_wrinkle_stroke.len() > 1 {
+            let pts: Vec<egui::Pos2> = app.cloth_wrinkle_stroke.iter().map(|p| app.view.to_screen(*p)).collect();
+            painter.add(egui::Shape::line(pts.clone(), EStroke::new(4.0, halo)));
+            painter.add(egui::Shape::line(pts, EStroke::new(2.0, color)));
+        }
+        // With the Shape tool, each wrinkle's handle (a dot ringed, filled
+        // when it is the one the wrinkle settings act on).
+        if app.tool == crate::tools::Tool::Shape || app.cloth_wrinkle_drawing == Some(s.id) {
+            let chosen = app.clip_cloth_wrinkle(s.id).map(|w| w.0);
+            for (i, p) in crate::cloth_edit::wrinkle_handles(s) {
+                let c = app.view.to_screen(p);
+                let fill = if crate::cloth_edit::cloth_wrinkle_of(i) == chosen { color } else { Color32::WHITE };
+                painter.circle(c, 4.5, fill, EStroke::new(1.5, color));
+                painter.circle_stroke(c, 6.5, EStroke::new(1.0, halo));
+            }
+        }
+        // The corner handles, with the Pick and Shape tools: a set square
+        // outside each corner, as on an unseen outline round the frame,
+        // clear of its nodes and of the selection box; hollow where the
+        // cloth chose the corners, filled where they were put by hand.
+        if !matches!(
+            app.tool,
+            crate::tools::Tool::Pick | crate::tools::Tool::FreeformPick | crate::tools::Tool::Shape
+        ) {
+            continue;
+        }
+        let arms = crate::cloth_edit::corner_arms(&cloth);
+        let handles = app.cloth_corner_handles(s);
+        for (k, (_, h, corner)) in handles.into_iter().enumerate() {
+            let c = app.view.to_screen(h);
+            let at = app.view.to_screen(corner);
+            // Its arms run the way the two sides leave the corner, so it
+            // reads as "this corner" of the contents.
+            let arm = |to: Point| {
+                let d = app.view.to_screen(s.transform * to) - at;
+                let n = d.length();
+                if n > 1e-3 { d / n } else { egui::Vec2::ZERO }
+            };
+            let (a, b) = open_arms(arm(arms[k].0), arm(arms[k].1));
+            let (square, fill) = corner_mark(c, a, b);
+            if cloth.corners_by_hand {
+                // Put by hand: filled.
+                painter.add(egui::Shape::convex_polygon(fill, color, EStroke::new(1.5, halo)));
+            }
+            painter.add(egui::Shape::line(square.clone(), EStroke::new(5.0, halo)));
+            painter.add(egui::Shape::line(square, EStroke::new(2.5, color)));
+        }
+    }
+}
+/// A line's points on the screen with each one lying on the one before
+/// left out. A cloth's grid lines stay on one point where they run past
+/// the face they are on, and a line starting on one point three times is
+/// drawn with a spike with no end, across the screen.
+pub(crate) fn no_repeats(points: impl Iterator<Item = egui::Pos2>) -> Vec<egui::Pos2> {
+    let mut out: Vec<egui::Pos2> = Vec::new();
+    for p in points {
+        if !(p.x.is_finite() && p.y.is_finite()) {
+            continue;
+        }
+        if out.last().is_some_and(|q| q.distance(p) < 0.01) {
+            continue;
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// A cloth corner mark at `c` with arms `a` and `b` (opened by
+/// [`open_arms`]): its set square, and the outline it is filled within.
+pub(crate) fn corner_mark(c: egui::Pos2, a: egui::Vec2, b: egui::Vec2) -> (Vec<egui::Pos2>, Vec<egui::Pos2>) {
+    const LEN: f32 = 11.0;
+    let square = vec![c + a * LEN, c, c + b * LEN];
+    let mut fill = square.clone();
+    fill.push(c + (a + b) * LEN * 0.55);
+    (square, fill)
+}
+
+/// The least angle between a cloth corner mark's two arms.
+const LEAST_ARMS_DEGREES: f32 = 70.0;
+/// The most angle between a cloth corner mark's two arms.
+const MOST_ARMS_DEGREES: f32 = 150.0;
+
+/// A corner mark's arms (unit lengths, on the screen) opened to at least
+/// [`LEAST_ARMS_DEGREES`] apart about the way between them: at the narrow
+/// tip of a tower the two sides leave the corner almost alike, and the
+/// mark folded shut read as a hairline lost on the outline. At a corner
+/// put on a straight run of the outline the two leave it opposite ways,
+/// and an arm is lost where a side is too short to show: the mark, filled
+/// when put by hand, would be drawn as a spike across the screen, so the
+/// arms close to at most [`MOST_ARMS_DEGREES`], a lost one square to the
+/// other.
+pub(crate) fn open_arms(a: egui::Vec2, b: egui::Vec2) -> (egui::Vec2, egui::Vec2) {
+    let (a, b) = match (a.length() >= 0.5, b.length() >= 0.5) {
+        (true, true) => (a, b),
+        (true, false) => (a, a.rot90()),
+        (false, true) => (-b.rot90(), b),
+        (false, false) => (egui::Vec2::new(1.0, 0.0), egui::Vec2::new(0.0, -1.0)),
+    };
+    let apart = a.dot(b).clamp(-1.0, 1.0).acos();
+    let (least, most) = (LEAST_ARMS_DEGREES.to_radians(), MOST_ARMS_DEGREES.to_radians());
+    if (least..=most).contains(&apart) {
+        return (a, b);
+    }
+    let sum = a + b;
+    let mid = if sum.length() < 1e-3 { a.rot90() } else { sum / sum.length() };
+    // Each arm turned half the least (or most) angle from the middle way,
+    // on its own side of it.
+    let half = if apart < least { least / 2.0 } else { most / 2.0 };
+    let turn = |v: egui::Vec2| {
+        let side = if mid.x * v.y - mid.y * v.x >= 0.0 { 1.0 } else { -1.0 };
+        let (s, c) = (half * side).sin_cos();
+        egui::Vec2::new(mid.x * c - mid.y * s, mid.x * s + mid.y * c)
+    };
+    // Arms lying alike: one goes either side.
+    let (ta, tb) = (turn(a), turn(b));
+    if (ta - tb).length() < 1e-3 {
+        let (s, c) = half.sin_cos();
+        return (
+            egui::Vec2::new(mid.x * c - mid.y * s, mid.x * s + mid.y * c),
+            egui::Vec2::new(mid.x * c + mid.y * s, -mid.x * s + mid.y * c),
+        );
+    }
+    (ta, tb)
+}
+
 /// Effect nodes (perspective, blur pins, mesh) of the selection with the
 /// Shape tool (and the mesh with the Mesh Fill tool): small blue squares
 /// joined by a frame, the blur pins round.
@@ -6395,6 +6790,12 @@ pub fn draw_effect_nodes(app: &App, painter: &Painter) {
     mesh_grids.update(&shapes, &app.view);
     for s in shapes.iter() {
         let mut nodes = crate::interaction2::effect_nodes(s);
+        // A cloth's corner handles are the Pick tool's (draw_cloth_grids).
+        // Its grid points show only with the cloth's controls on.
+        nodes.retain(|(i, _)| {
+            !crate::cloth_edit::is_cloth_handle(*i)
+                && (app.settings.cloth_tools || crate::cloth_edit::cloth_node_of(*i).is_none())
+        });
         if envelope_tool {
             nodes.retain(|(i, _)| crate::interaction2::is_mesh_envelope_node(*i));
         }
@@ -7861,6 +8262,38 @@ mod tests {
         assert_eq!(marks.len(), 4, "each diagonal in two pieces");
     }
 
+    /// The clip frame a drag would drop into: an ordinary one is tinted, as
+    /// it always was, a cloth shows its outline alone.
+    #[test]
+    fn a_drop_tints_an_ordinary_frame_and_outlines_a_cloth() {
+        let mut app = App::headless();
+        let add = |app: &mut App, r: Rect| {
+            app.new_shape(ShapeKind::Rect { rect: r, radius: 0.0, corners: None }).expect("rect")
+        };
+        let frame = add(&mut app, Rect::new(0.0, 0.0, 40.0, 40.0));
+        let inside = add(&mut app, Rect::new(5.0, 5.0, 20.0, 20.0));
+        app.place_inside(vec![inside], frame);
+        app.drop_frame = Some(frame);
+        let ctx = egui::Context::default();
+        let tinted = |app: &App| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_drop_frame(app, ui.painter()));
+            out.textures_delta.clear();
+            let paths: Vec<bool> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Path(p) => Some(p.fill != Color32::TRANSPARENT),
+                    _ => None,
+                })
+                .collect();
+            assert!(!paths.is_empty(), "the frame is marked");
+            paths.contains(&true)
+        };
+        assert!(tinted(&app));
+        app.toggle_clip_cloth(frame);
+        assert!(!tinted(&app));
+    }
+
     /// The hint over an empty clip frame offers only putting the objects
     /// in, which a release does as it is; K is not offered (#2703).
     #[test]
@@ -8650,5 +9083,177 @@ mod kind_outline_tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].first(), lines[0].last());
         assert!(lines[0].len() > 8, "a curve in many steps");
+    }
+}
+
+/// How many squares of an empty cloth's checkerboard go across and up
+/// each cell of its `cols` by `rows` grid on a cloth `wc` by `hc`: as
+/// near square as whole squares to a cell make them, and at least
+/// [`CHECKER_LEAST`] across, so the grid's lines run along the squares'
+/// edges and never across them.
+pub(crate) fn checker_squares(cols: usize, rows: usize, wc: f64, hc: f64) -> (usize, usize) {
+    let (cols, rows) = (cols.max(1), rows.max(1));
+    let r = (wc / cols as f64) / (hc / rows as f64);
+    let (mut fx, mut fy) = if !r.is_finite() || r <= 0.0 {
+        (1, 1)
+    } else if r >= 1.0 {
+        ((r.round() as usize).clamp(1, 16), 1)
+    } else {
+        (1, ((1.0 / r).round() as usize).clamp(1, 16))
+    };
+    let more = CHECKER_LEAST.div_ceil(cols * fx).max(1);
+    fx *= more;
+    fy *= more;
+    // A fine grid keeps a square a cell.
+    while (cols * fx > CHECKER_MOST || rows * fy > CHECKER_MOST) && (fx > 1 || fy > 1) {
+        fx = fx.div_ceil(2);
+        fy = fy.div_ceil(2);
+    }
+    (fx, fy)
+}
+
+/// The fewest squares across an empty cloth's checkerboard.
+const CHECKER_LEAST: usize = 8;
+/// The most squares a side, but for a grid finer than that.
+const CHECKER_MOST: usize = 64;
+
+/// A checkerboard over the cloth of clip frame `s`, bent as the cloth
+/// bends it (creases and wrinkles too), its dark squares in the grid colour:
+/// what an empty cloth shows of its shape. Its squares fill the grid's
+/// cells whole (see [`checker_squares`]), so with the grid on its lines
+/// fall on the squares' edges.
+fn draw_cloth_checker(
+    app: &App,
+    painter: &Painter,
+    s: &tracedraw_core::document::Shape,
+    cloth: &tracedraw_core::cloth::Cloth,
+    color: Color32,
+) {
+    let (wc, hc) = cloth.size();
+    if !(wc > 1e-9 && hc > 1e-9) {
+        return;
+    }
+    let (cols, rows) = (cloth.cols as usize, cloth.rows as usize);
+    let (fx, fy) = checker_squares(cols, rows, wc, hc);
+    let (across, up) = (cols.max(1) * fx, rows.max(1) * fy);
+    // Pieces a square is cut into a side, for its edges to bend: fewer
+    // when the squares are many.
+    let pieces = (192 / across.max(up)).clamp(1, 4);
+    let (nx, ny) = (across * pieces, up * pieces);
+    // The points on the cloth are kept with it; only the step to the
+    // screen is taken each frame.
+    let points = cloth.points_over(nx, ny);
+    let grid: Vec<Pos2> = points.iter().flatten().map(|p| app.view.to_screen(s.transform * *p)).collect();
+    if grid.len() != (nx + 1) * (ny + 1) {
+        return;
+    }
+    let strength = (app.settings.cloth_checker_opacity / 100.0).clamp(0.0, 1.0);
+    if strength <= 0.0 {
+        return;
+    }
+    let light = Color32::from_white_alpha(170).gamma_multiply(strength);
+    let dark = color.gamma_multiply(0.35 * strength);
+    let mut mesh = epaint::Mesh::default();
+    for j in 0..ny {
+        for i in 0..nx {
+            let fill = if (i / pieces + j / pieces) % 2 == 0 { light } else { dark };
+            let k = mesh.vertices.len() as u32;
+            for (di, dj) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                mesh.colored_vertex(grid[(j + dj) * (nx + 1) + i + di], fill);
+            }
+            mesh.add_triangle(k, k + 1, k + 2);
+            mesh.add_triangle(k, k + 2, k + 3);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod checker_tests {
+    use super::checker_squares;
+
+    /// A line starting on one point three times, as a cloth's grid line
+    /// does where it begins past its face, is drawn with no spike.
+    #[test]
+    fn a_line_through_one_point_three_times_is_drawn_without_a_spike() {
+        let p = |x: f32, y: f32| egui::Pos2::new(x, y);
+        let line = vec![p(0.0, 0.0), p(0.0, 0.0), p(0.0, 0.0), p(10.0, 0.0), p(10.0, 0.0), p(10.0, 10.0)];
+        let kept = super::no_repeats(line.into_iter());
+        assert_eq!(kept, vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0)]);
+        let mut mesh = egui::epaint::Mesh::default();
+        let mut t = egui::epaint::Tessellator::new(1.0, egui::epaint::TessellationOptions::default(), [1, 1], vec![]);
+        t.tessellate_shape(egui::Shape::line(kept, egui::Stroke::new(2.0, egui::Color32::WHITE)), &mut mesh);
+        assert!(!mesh.vertices.is_empty());
+        for v in &mesh.vertices {
+            assert!(v.pos.x.is_finite() && v.pos.y.is_finite(), "{:?}", v.pos);
+            assert!((-5.0..=15.0).contains(&v.pos.x) && (-5.0..=15.0).contains(&v.pos.y), "{:?}", v.pos);
+        }
+    }
+
+    /// A corner mark at a narrow tip, its arms ten degrees apart, opens to
+    /// the least angle about the same middle way; one already open enough
+    /// stays as it is.
+    #[test]
+    fn a_corner_mark_on_a_straight_run_or_with_an_arm_lost_is_filled_without_a_spike() {
+        let at = |deg: f32| egui::Vec2::new(deg.to_radians().cos(), deg.to_radians().sin());
+        let c = egui::Pos2::new(100.0, 100.0);
+        for (a, b) in [
+            (at(0.0), at(180.0)),
+            (at(10.0), at(190.0)),
+            (at(0.0), egui::Vec2::ZERO),
+            (egui::Vec2::ZERO, at(90.0)),
+            (egui::Vec2::ZERO, egui::Vec2::ZERO),
+        ] {
+            let (oa, ob) = super::open_arms(a, b);
+            let apart = oa.dot(ob).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!(
+                (super::LEAST_ARMS_DEGREES - 0.5..=super::MOST_ARMS_DEGREES + 0.5).contains(&apart),
+                "{a:?} {b:?}: {apart}"
+            );
+            let (_, fill) = super::corner_mark(c, oa, ob);
+            let mut mesh = egui::epaint::Mesh::default();
+            let mut t = egui::epaint::Tessellator::new(1.0, egui::epaint::TessellationOptions::default(), [1, 1], vec![]);
+            let shape = egui::Shape::convex_polygon(fill, egui::Color32::RED, egui::Stroke::new(1.5, egui::Color32::WHITE));
+            t.tessellate_shape(shape, &mut mesh);
+            assert!(!mesh.vertices.is_empty());
+            for v in &mesh.vertices {
+                assert!(v.pos.distance(c) < 30.0, "{a:?} {b:?}: {:?}", v.pos);
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_mark_at_a_narrow_tip_opens() {
+        let at = |deg: f32| egui::Vec2::new(deg.to_radians().cos(), deg.to_radians().sin());
+        let (a, b) = super::open_arms(at(85.0), at(95.0));
+        let apart = a.dot(b).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!((apart - super::LEAST_ARMS_DEGREES).abs() < 0.5, "{apart}");
+        let mid = (a + b).normalized();
+        assert!((mid - at(90.0)).length() < 1e-3, "{mid:?}");
+        assert!(a.x > b.x, "each keeps its side: {a:?} {b:?}");
+        let (c, d) = super::open_arms(at(0.0), at(90.0));
+        assert_eq!((c, d), (at(0.0), at(90.0)));
+        let (e, f) = super::open_arms(at(30.0), at(30.0));
+        let apart = e.dot(f).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!((apart - super::LEAST_ARMS_DEGREES).abs() < 0.5, "{apart}");
+    }
+
+    /// An empty cloth's squares fill its grid's cells whole: about square
+    /// on the cloth, at least eight across, and a fine grid keeps one a
+    /// cell.
+    #[test]
+    fn the_checker_squares_fill_the_grid_cells() {
+        // 12 by 12 on a square cloth: a square a cell.
+        assert_eq!(checker_squares(12, 12, 100.0, 100.0), (1, 1));
+        // 7 by 4 cells about square: two by two to a cell, 14 across.
+        assert_eq!(checker_squares(7, 4, 486.0, 275.0), (2, 2));
+        // Cells twice as wide as high: two squares across each.
+        assert_eq!(checker_squares(12, 12, 200.0, 100.0), (2, 1));
+        // And twice as high: two up.
+        assert_eq!(checker_squares(12, 12, 100.0, 200.0), (1, 2));
+        // A fine grid: a square a cell, however many.
+        assert_eq!(checker_squares(100, 80, 100.0, 80.0), (1, 1));
+        // Nothing to go by: a square a cell, no panic.
+        assert_eq!(checker_squares(0, 0, 0.0, 0.0), (8, 8));
     }
 }

@@ -1968,6 +1968,22 @@ impl App {
         }
     }
 
+    /// The command that gives clip frame `clip` its cloth back once its
+    /// contents came out and it was made again: the cloth, its corners,
+    /// creases and wrinkles stay on the empty frame, ready for new contents
+    /// (Clip Frame > Cloth turns it off). None when it has no cloth.
+    fn cloth_kept(&self, clip: ShapeId) -> Option<Command> {
+        let effects: Vec<tracedraw_core::live::Effect> = self
+            .doc()
+            .find_shape(clip)?
+            .effects
+            .iter()
+            .filter(|e| matches!(e, tracedraw_core::live::Effect::Cloth { .. }))
+            .cloned()
+            .collect();
+        (!effects.is_empty()).then_some(Command::SetEffects { shape: clip, effects })
+    }
+
     /// Extract Contents of one clip frame: its contents come out and the
     /// frame stays a clip frame, empty and ready for new contents, in one
     /// undo step. The bare command gives back the plain object the frame
@@ -1979,13 +1995,14 @@ impl App {
         ) {
             return;
         }
-        let cmds = [
+        let mut cmds = vec![
             Command::ExtractContents { clip },
             Command::PlaceInside {
                 contents: Vec::new(),
                 frame: clip,
             },
         ];
+        cmds.extend(self.cloth_kept(clip));
         if let Err(e) = self.engine.run_batch("Extract Contents", &cmds) {
             self.status = e.to_string();
         }
@@ -2069,6 +2086,25 @@ impl App {
             return;
         }
         if contents.is_empty() {
+            // A cloth's last contents taken out (dragged out in the Objects
+            // docker): the frame stays a cloth, empty, as Extract Contents
+            // leaves it, rather than the plain object it was made from.
+            let cloth_shell = self.clip_edit_shell.take().filter(|s| {
+                s.id == frame
+                    && s.effects.iter().any(|e| matches!(e, tracedraw_core::live::Effect::Cloth { .. }))
+            });
+            if let Some(shell) = cloth_shell {
+                let before = self.engine.last_step_id();
+                let made = self.engine.run_batch(
+                    "Place Inside Frame",
+                    &[Command::PlaceInside { contents: Vec::new(), frame }],
+                );
+                if made.is_ok() {
+                    self.give_back_clip_look(&shell);
+                    self.mark_clip_edit_step(before, frame, &outside, false);
+                    self.select(vec![frame]);
+                }
+            }
             return;
         }
         let before = self.engine.last_step_id();
@@ -2182,9 +2218,16 @@ impl App {
         clip: ShapeId,
         mode: crate::ui::clip_bar::FitContents,
     ) -> Option<Command> {
-        let ShapeKind::ClipFrame { contents, .. } = &self.doc().find_shape(clip)?.kind else {
+        let shape = self.doc().find_shape(clip)?;
+        let ShapeKind::ClipFrame { contents, .. } = &shape.kind else {
             return None;
         };
+        // On a cloth the contents are fitted to the cloth, in its own
+        // proportions (see `tracedraw_core::cloth::fit_target`).
+        if let Some(cloth) = crate::cloth_edit::cloth_shape(shape) {
+            let page = self.doc().shape_on_page(clip)?.transform;
+            return crate::cloth_edit::cloth_fit_command(shape, page, &cloth, mode);
+        }
         let frame_bounds = self
             .doc()
             .shape_on_page(clip)
@@ -2249,6 +2292,12 @@ impl App {
         };
         let hit = self.hit_test_where(p, moved)?;
         let top = doc.top_level_of(hit)?;
+        // Objects moved inside a frame (a cloth's contents picked where
+        // they lie) are over their own frame all the time: it is no place
+        // to drop them, and it was outlined and offered as one.
+        if self.selection.iter().any(|id| doc.ancestors(*id).contains(&top)) {
+            return None;
+        }
         let s = doc.find_shape(top)?;
         // With W held, any closed object on the page: it becomes a clip
         // frame holding the selection, as a drop on its row in the
@@ -2274,11 +2323,15 @@ impl App {
             _ => return,
         };
         let mut cmds = Vec::new();
-        if !old.is_empty() {
+        let replaced = !old.is_empty();
+        if replaced {
             cmds.push(Command::ExtractContents { clip: frame });
             cmds.push(Command::DeleteShapes { shapes: old });
         }
         cmds.push(Command::PlaceInside { contents, frame });
+        if replaced {
+            cmds.extend(self.cloth_kept(frame));
+        }
         if let Err(e) = self.engine.run_batch("Place Inside Frame", &cmds) {
             self.status = format!("ClipFrame: {e}");
         }

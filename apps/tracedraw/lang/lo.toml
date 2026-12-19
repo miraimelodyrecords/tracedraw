@@ -248,6 +248,7 @@ context.collapse_layer = "ຫຍໍ້ຊັ້ນ" # mt
 context.dimension_label_text = "ສຳເນົາປ້າຍເປັນຂໍ້ຄວາມ"
 context.elastic_mode = "ໂໝດຢືດຫຍຸ່ນ"
 context.frame_empty_clip_frame = "ສ້າງກອບຕັດຫວ່າງເປົ່າ"
+context.frame_cloth = "ສ້າງຜ້າ"
 context.frame_none = "ບໍ່ມີກອບ"
 context.frame_text = "ສ້າງກອບຂໍ້ຄວາມຫວ່າງເປົ່າ"
 context.frame_type = "ປະເພດກອບ"

@@ -248,6 +248,7 @@ context.collapse_layer = "Recolher camada" # mt
 context.dimension_label_text = "Copiar rótulo como texto"
 context.elastic_mode = "Modo elástico"
 context.frame_empty_clip_frame = "Criar moldura de recorte vazia"
+context.frame_cloth = "Criar tecido"
 context.frame_none = "Sem quadro"
 context.frame_text = "Criar quadro de texto vazio"
 context.frame_type = "Tipo de quadro"

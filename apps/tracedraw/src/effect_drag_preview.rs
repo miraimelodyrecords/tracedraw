@@ -7,6 +7,11 @@
 //! paper's colour, so it covers the object and its effect where the
 //! page's picture still has them: a semi-transparent shadow drawn over
 //! its old self looked darker, and an old one stayed beside it (#4829).
+//!
+//! A cloth's handle dragged (a corner, a fold's end or bend, a wrinkle)
+//! is drawn the same way: the page's picture of a drawing with a few
+//! cloths took a beat to come each step, the contents lagging behind
+//! the grid.
 
 use crate::app::{App, Drag};
 use egui::{Color32, Painter, Pos2, Rect as ERect, TextureHandle};
@@ -21,6 +26,10 @@ use tracedraw_core::{PageId, ShapeId};
 /// again only when the page's picture came (#5350).
 const PREVIEW_MAX_PIXELS: f64 = 1_200_000.0;
 
+/// How long, at most, a cloth's quick picture stays after the drag that
+/// changed it is let go, waiting for the page's picture.
+const HOLD_SECONDS: f64 = 4.0;
+
 /// The low-resolution picture last drawn: for which drawing, object and
 /// pixel size, and the part of the page (mm) it covers.
 pub struct EffectPreview {
@@ -33,9 +42,14 @@ pub struct EffectPreview {
 }
 
 impl App {
-    /// The object whose contour or shadow a drag is changing.
+    /// The object whose contour, shadow or cloth a drag is changing.
     pub fn effect_drag_shape(&self) -> Option<ShapeId> {
         match &self.drag {
+            Drag::Move { .. } if self.cloth_move_live.is_some() => self.cloth_move_live.map(|(clip, _)| clip),
+            Drag::Node { .. } => self
+                .effect_node_drag
+                .filter(|(_, index)| crate::cloth_edit::is_cloth_handle(*index))
+                .map(|(id, _)| id),
             Drag::ContourDrag { .. } => self.contour_drag.map(|d| d.id),
             Drag::Shadow { shape, .. } => Some(*shape),
             Drag::ShadowHandle { .. } | Drag::ShadowLine { .. } | Drag::OffsetShadow { .. } => {
@@ -100,25 +114,56 @@ pub fn preview_area(area: Rect, seen: Rect, screen_zoom: f64) -> Option<(Rect, f
 /// dragged, while the page's picture (of drawing `shown`, if any) is not
 /// yet of the drawing as it is now (`revision`).
 pub fn paint(app: &App, painter: &Painter, revision: u64, shown: Option<u64>) {
-    let Some(id) = app.effect_drag_shape() else {
+    // A cloth changed by a drag just let go: its picture stays until the
+    // page's picture has the change (a few seconds at most).
+    let dragged = app.effect_drag_shape();
+    let held = app
+        .effect_preview_hold
+        .get()
+        .filter(|h| dragged.is_none() && h.2.elapsed().as_secs_f64() < HOLD_SECONDS);
+    if held.is_none() {
+        app.effect_preview_hold.set(None);
+    }
+    let Some(id) = dragged.or(held.map(|h| h.0)) else {
         if app.effect_preview.borrow().is_some() {
             *app.effect_preview.borrow_mut() = None;
+            tracedraw_core::live::forget_drafts();
         }
         return;
     };
     if shown == Some(revision) {
+        if held.is_some() {
+            app.effect_preview_hold.set(None);
+            *app.effect_preview.borrow_mut() = None;
+            tracedraw_core::live::forget_drafts();
+        }
         return;
+    }
+    if held.is_some() {
+        // Asked to draw again until the page's picture comes.
+        painter.ctx().request_repaint();
     }
     let Some(shape) = app.doc().shape_on_page(id) else {
         return;
     };
-    let mut area = drawn_area(app.doc(), &shape);
+    // Pictures bent by the object (a photo on a cloth) are bent only as
+    // fine as the screen shows them: whole, each step took long enough
+    // that the drag went in jerks.
+    let ppp = f64::from(painter.ctx().pixels_per_point());
+    let screen_zoom = f64::from(app.view.zoom) * ppp;
+    let density = screen_zoom * shape.transform.determinant().abs().sqrt();
+    let draft = |f: &mut dyn FnMut()| tracedraw_core::bitmap_warp::with_draft(Some(density), f);
+    let mut area = Rect::ZERO;
+    draft(&mut || area = drawn_area(app.doc(), &shape));
     let longest = area.width().max(area.height());
     if !(longest.is_finite() && longest > 0.0) {
         return;
     }
     let pad = longest * 0.02;
     area = area.inflate(pad, pad);
+    if let Some(beside) = held.and_then(|h| h.1) {
+        area = area.union(beside.inflate(pad, pad));
+    }
     let mut cached = app.effect_preview.borrow_mut();
     // Where the object was before, the page's picture may still have it.
     if let Some(c) = cached.as_ref().filter(|c| c.key.1 == id) {
@@ -129,14 +174,14 @@ pub fn paint(app: &App, painter: &Painter, revision: u64, shown: Option<u64>) {
     // seen, and leaving it out keeps the picture at the screen's
     // resolution.
     let seen = app.view.visible_page_rect(painter.clip_rect());
-    let ppp = f64::from(painter.ctx().pixels_per_point());
-    let screen_zoom = f64::from(app.view.zoom) * ppp;
     let Some((area, zoom)) = preview_area(area, seen, screen_zoom) else {
         return;
     };
     let key = (revision, id, zoom.to_bits());
     if cached.as_ref().is_none_or(|c| c.key != key || c.area != area) {
-        let Some((rgba, w, h)) = render_area(app.doc(), app.page, area, zoom) else {
+        let mut picture = None;
+        draft(&mut || picture = render_area(app.doc(), app.page, area, zoom));
+        let Some((rgba, w, h)) = picture else {
             return;
         };
         let image = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &rgba);
@@ -233,6 +278,57 @@ mod tests {
             .filter(|p| p[3] > 40 && p[0] < 120 && p[1] < 120 && p[2] < 120)
             .count();
         assert!(dark > 20, "the shadow is drawn: {dark}");
+        app.drag = Drag::None;
+        assert_eq!(app.effect_drag_shape(), None);
+    }
+
+    /// A cloth's corner dragged: the clip frame is drawn alone, small, at
+    /// each step, its contents laid where the corner is now (the top-right
+    /// corner slid down the right side, the left half's red reaches past
+    /// the middle along the top); once let go, no longer.
+    #[test]
+    fn a_dragged_cloth_corner_shows_in_the_low_resolution_picture() {
+        let mut app = App::headless();
+        let frame = app
+            .new_shape(ShapeKind::Rect { rect: Rect::new(0.0, 0.0, 40.0, 30.0), radius: 0.0, corners: None })
+            .expect("a frame");
+        let half = |app: &mut App, x0: f64, c: Color| {
+            let id = app
+                .new_shape(ShapeKind::Rect { rect: Rect::new(x0, 0.0, x0 + 20.0, 30.0), radius: 0.0, corners: None })
+                .expect("half");
+            app.run(tracedraw_core::Command::SetFill { shapes: vec![id], fill: Fill::Solid(c) });
+            id
+        };
+        let left = half(&mut app, 0.0, Color::rgb8(255, 0, 0));
+        let right = half(&mut app, 20.0, Color::rgb8(0, 0, 255));
+        app.place_inside(vec![left, right], frame);
+        let clip = app
+            .doc()
+            .all_layers()
+            .flat_map(|l| &l.shapes)
+            .find(|s| matches!(s.kind, ShapeKind::ClipFrame { .. }))
+            .map(|s| s.id)
+            .expect("a clip frame");
+        app.settings.cloth_tools = true;
+        app.toggle_clip_cloth(clip);
+        app.select(vec![clip]);
+        let s = app.doc().find_shape(clip).cloned().expect("clip");
+        let (index, at, _) = app.cloth_corner_handles(&s)[2];
+        app.effect_node_drag = Some((clip, index));
+        app.effect_node_grab = Vec2::ZERO;
+        app.drag = Drag::Node { last: at };
+        assert_eq!(app.effect_drag_shape(), Some(clip));
+        let area = Rect::new(0.0, 0.0, 40.0, 30.0);
+        // A pixel on the top row, a little right of the middle.
+        let red_at_top = |app: &App| {
+            let (rgba, w, _) = render_area(app.doc(), app.page, area, 4.0).expect("a picture");
+            let x = (w as usize * 55) / 100;
+            let p = &rgba[(2 * w as usize + x) * 4..][..4];
+            p[3] > 200 && p[0] > 200 && p[2] < 80
+        };
+        assert!(!red_at_top(&app), "blue there at first");
+        app.effect_node_drag_to(at - Vec2::new(0.0, 12.0));
+        assert!(red_at_top(&app), "laid where the corner is now");
         app.drag = Drag::None;
         assert_eq!(app.effect_drag_shape(), None);
     }

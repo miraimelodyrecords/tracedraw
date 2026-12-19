@@ -248,6 +248,7 @@ context.collapse_layer = "レイヤーを折りたたむ" # mt
 context.dimension_label_text = "ラベルをテキストとしてコピー"
 context.elastic_mode = "エラスティックモード"
 context.frame_empty_clip_frame = "空のクリップフレームを作成"
+context.frame_cloth = "布を作成"
 context.frame_none = "フレームなし"
 context.frame_text = "空のテキストフレームを作成"
 context.frame_type = "フレームの種類"

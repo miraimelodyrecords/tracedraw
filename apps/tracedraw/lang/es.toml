@@ -248,6 +248,7 @@ context.collapse_layer = "Contraer capa" # mt
 context.dimension_label_text = "Copiar etiqueta como texto"
 context.elastic_mode = "Modo elástico"
 context.frame_empty_clip_frame = "Crear marco de recorte vacío"
+context.frame_cloth = "Crear tela"
 context.frame_none = "Sin marco"
 context.frame_text = "Crear marco de texto vacío"
 context.frame_type = "Tipo de marco"

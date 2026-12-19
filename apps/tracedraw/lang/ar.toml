@@ -248,6 +248,7 @@ context.collapse_layer = "طي الطبقة" # mt
 context.dimension_label_text = "نسخ التسمية كنص"
 context.elastic_mode = "الوضع المرن"
 context.frame_empty_clip_frame = "إنشاء إطار قص فارغ"
+context.frame_cloth = "إنشاء قماش"
 context.frame_none = "بدون إطار"
 context.frame_text = "إنشاء إطار نص فارغ"
 context.frame_type = "نوع الإطار"

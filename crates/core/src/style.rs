@@ -651,6 +651,31 @@ impl Fountain {
         }
     }
 
+    /// Carry the fill along with `t`, the turn, slant and scale nearest
+    /// to how a warp (a cloth's fold) bent its object, whose page box went
+    /// from `before` to `after`: its nodes go where `t` takes them, so the
+    /// fill runs on over the bend instead of starting again in the new
+    /// box. A shaped fill follows the outline by itself.
+    pub fn carry_warped(&mut self, t: Affine, before: Rect, after: Rect) {
+        if self.kind == FountainKind::Shaped {
+            return;
+        }
+        let flat = |b: Rect| !(b.width() > 1e-9 && b.height() > 1e-9);
+        if flat(before) || flat(after) {
+            return;
+        }
+        let h = self.handles.unwrap_or_else(|| self.default_handles(before));
+        let moved = |p: Point| Self::page_to_rel(after, t * Self::rel_to_page(before, p));
+        let h = FountainHandles {
+            start: moved(h.start),
+            end: moved(h.end),
+            skew: moved(h.skew),
+        };
+        if [h.start, h.end, h.skew].iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+            self.set_handles(after, h);
+        }
+    }
+
     /// Keep the fill where it lies on the page while its object's outline
     /// changes (nodes moved, an area cropped off) and its page box goes
     /// from `before` to `after`: the fill is cut, not squeezed into the
@@ -1486,6 +1511,32 @@ impl PatternPlacement {
             * Affine::skew(self.skew.to_radians().tan(), 0.0)
     }
 
+    /// Carry the tiles along with `t` (in the space they are placed in),
+    /// the turn, slant and scale nearest to how a warp (a cloth's fold)
+    /// bent their object, for tiles of `tile` mm: they lie on the bent
+    /// object as they lay on it flat. A `t` that mirrors leaves them.
+    pub fn carry_warped(&mut self, t: Affine, tile: Size) {
+        let [a, b, c, d, _, _] = (t * self.place()).as_coeffs();
+        // The linear part as a turn, then a slant along X, then a scale.
+        let turn = b.atan2(a);
+        let sx = a.hypot(b);
+        let (cs, sn) = (turn.cos(), turn.sin());
+        let (kx, sy) = (cs * c + sn * d, -sn * c + cs * d);
+        if !(sx > 1e-9 && sy > 1e-9) {
+            return;
+        }
+        let o = t * Point::new(self.offset_x, self.offset_y);
+        let (rotation, skew) = (turn.to_degrees(), (kx / sy).atan().to_degrees());
+        let size = Size::new(tile.width * sx, tile.height * sy);
+        if [o.x, o.y, rotation, skew, size.width, size.height].iter().all(|v| v.is_finite()) {
+            self.offset_x = o.x;
+            self.offset_y = o.y;
+            self.rotation = rotation;
+            self.skew = skew;
+            self.size = Some(size);
+        }
+    }
+
     /// The whole placement: the unit square of the block that repeats to
     /// the page, for a tile of `tile` mm (`place` after `cell`).
     pub fn transform(&self, tile: Size) -> Affine {
@@ -1546,6 +1597,13 @@ impl Pattern {
             | Pattern::Bitmap { placement, .. }
             | Pattern::Vector { placement, .. } => placement,
         }
+    }
+
+    /// Carry the tiles along with `t`, in the space they are placed in
+    /// (see [`PatternPlacement::carry_warped`]).
+    pub fn carry_warped(&mut self, t: Affine) {
+        let tile = self.placement().size.unwrap_or_else(|| self.natural_tile());
+        self.placement_mut().carry_warped(t, tile);
     }
 
     /// The pattern with `placement`.
@@ -4304,6 +4362,30 @@ mod tests {
         let p = f.to_plain(64);
         assert!(!p.has_blend_options() && !p.has_midpoints());
         assert_eq!(grey(sample_stops(&p.stops, 0.125)), 128);
+    }
+
+    /// Carried by a warp's nearest turn, slant and scale, the tiles land
+    /// where that map takes them: the whole placement is the map after
+    /// the old one.
+    #[test]
+    fn pattern_tiles_follow_a_warp() {
+        let tile = Size::new(4.0, 4.0);
+        let mut p = PatternPlacement {
+            rotation: 10.0,
+            offset_x: 1.0,
+            ..PatternPlacement::default()
+        };
+        let before = p.transform(tile);
+        let t = Affine::translate((5.0, -3.0)) * Affine::new([1.4, 0.3, -0.2, 0.7, 0.0, 0.0]);
+        p.carry_warped(t, tile);
+        let after = p.transform(p.size.unwrap_or(tile));
+        for (x, y) in after.as_coeffs().iter().zip((t * before).as_coeffs()) {
+            assert!((x - y).abs() < 1e-9, "{after:?} {:?}", t * before);
+        }
+        // A mirror leaves the tiles as they were.
+        let mut q = PatternPlacement::default();
+        q.carry_warped(Affine::scale_non_uniform(-1.0, 1.0), tile);
+        assert_eq!(q, PatternPlacement::default());
     }
 
     #[test]

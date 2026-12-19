@@ -248,6 +248,7 @@ context.collapse_layer = "Ebene einklappen" # mt
 context.dimension_label_text = "Beschriftung als Text kopieren"
 context.elastic_mode = "Elastischer Modus"
 context.frame_empty_clip_frame = "Leeren Beschneidungsrahmen erstellen"
+context.frame_cloth = "Tuch erstellen"
 context.frame_none = "Kein Rahmen"
 context.frame_text = "Leeren Textrahmen erstellen"
 context.frame_type = "Rahmentyp"

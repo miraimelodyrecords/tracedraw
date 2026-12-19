@@ -58,6 +58,46 @@ impl App {
         }
     }
 
+    /// Frame Type > Create Cloth: each object becomes a clip frame holding
+    /// nothing yet that lies on a cloth, one undo step. Its grid, corners,
+    /// creases and wrinkles can be shaped before anything is put in it (a
+    /// checkerboard shows how it bends meanwhile); what is put in then lies
+    /// on it as shaped.
+    pub fn objects_to_cloths(&mut self) {
+        let framable = self.framable();
+        let mut cmds: Vec<Command> = Vec::new();
+        for frame in framable {
+            // The object's own effects go with it into the frame; the clip
+            // frame made round it has none but the cloth.
+            let effects = vec![tracedraw_core::live::Effect::Cloth {
+                cols: tracedraw_core::cloth::DEFAULT_CELLS,
+                rows: tracedraw_core::cloth::DEFAULT_CELLS,
+                moves: Vec::new(),
+                corners: None,
+                wrinkles: Vec::new(),
+                creases: Vec::new(),
+                faces: Vec::new(),
+                face_corners: Vec::new(),
+                backgrounds: Vec::new(),
+            }];
+            cmds.push(Command::PlaceInside {
+                contents: Vec::new(),
+                frame,
+            });
+            // The clip frame keeps the object's id.
+            cmds.push(Command::SetEffects {
+                shape: frame,
+                effects,
+            });
+        }
+        if cmds.is_empty() {
+            return;
+        }
+        if let Err(e) = self.engine.run_batch("Create Cloth", &cmds) {
+            self.status = e.to_string();
+        }
+    }
+
     /// Frame Type > No Frame: each empty clip frame becomes the object it
     /// was made from again, one undo step.
     pub fn frames_to_objects(&mut self) {

@@ -350,6 +350,7 @@ context.collapse_layer = "Thu gọn lớp" # mt
 context.dimension_label_text = "Sao chép nhãn thành văn bản"
 context.elastic_mode = "Chế độ đàn hồi"
 context.frame_empty_clip_frame = "Tạo khung clip trống"
+context.frame_cloth = "Tạo tấm vải"
 context.frame_none = "Không có khung"
 context.frame_text = "Tạo khung văn bản trống"
 context.frame_type = "Loại khung"

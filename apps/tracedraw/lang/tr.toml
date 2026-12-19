@@ -248,6 +248,7 @@ context.collapse_layer = "Katmanı daralt" # mt
 context.dimension_label_text = "Etiketi metin olarak kopyala"
 context.elastic_mode = "Esnek Mod"
 context.frame_empty_clip_frame = "Boş Kırpma Çerçevesi Oluştur"
+context.frame_cloth = "Kumaş oluştur"
 context.frame_none = "Çerçeve Yok"
 context.frame_text = "Boş Metin Çerçevesi Oluştur"
 context.frame_type = "Çerçeve Türü"

@@ -21,6 +21,9 @@ pub mod document;
 pub mod effect_scale;
 pub mod effects;
 pub mod engine;
+pub mod cloth;
+pub mod cloth_faces;
+pub mod cloth_outline;
 pub mod envelope;
 pub mod extrude;
 pub mod extrude3d;
@@ -103,6 +106,7 @@ pub fn forget_kept() {
     alpha_outline::forget_kept();
     bitmap_warp::forget_kept();
     live::forget_kept_cast();
+    live::forget_drafts();
     shaping::forget_kept_bands();
 }
 

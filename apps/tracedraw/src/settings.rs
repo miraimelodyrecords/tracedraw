@@ -947,6 +947,26 @@ pub struct Settings {
     /// over a picture inside it (#3804). Off by default.
     #[serde(default)]
     pub clip_frame_outline: bool,
+    /// Options > Clip Frames: the cloth's controls (docs/behavior/cloth.md),
+    /// on the clip frame bar, in the Frame Type menu and on the drawing.
+    /// Off by default; a drawing that holds a cloth shows it bent either
+    /// way.
+    #[serde(default)]
+    pub cloth_tools: bool,
+    /// A selected clip frame that lies on a cloth shows the cloth's grid,
+    /// with any tool (docs/behavior/clip-frame.md). On at first; the clip
+    /// frame bar turns it off to see the contents alone.
+    #[serde(default = "default_true")]
+    pub cloth_grid: bool,
+    /// The colour the cloth's grid is drawn in: green at first, apart
+    /// from the blue of the selection and the contents' outlines.
+    #[serde(default = "crate::cloth_edit::default_grid_color")]
+    pub cloth_grid_color: tracedraw_core::Color,
+    /// How strong an empty cloth's checkerboard is drawn, percent: lower
+    /// to see faint folds of a picture beneath it while drawing creases.
+    #[serde(default = "crate::cloth_edit::default_checker_opacity")]
+    pub cloth_checker_opacity: f32,
+
     /// Options > Display: a drag near the window's edge scrolls the view
     /// (#2051). Off keeps the view still (#4479).
     #[serde(default = "default_true")]
@@ -3830,6 +3850,10 @@ impl Default for Settings {
             export_supersample: 1,
             symbols_in_place: false,
             clip_frame_outline: false,
+            cloth_tools: false,
+            cloth_grid: true,
+            cloth_grid_color: crate::cloth_edit::default_grid_color(),
+            cloth_checker_opacity: crate::cloth_edit::default_checker_opacity(),
             auto_pan: true,
             touch_keys: true,
             touch_selection_bar: true,

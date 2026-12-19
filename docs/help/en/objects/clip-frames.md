@@ -89,6 +89,41 @@ grouped, the pictures leave the page and the shape stays behind the
 collage; it is one undo step. To swap a picture, edit the cell's contents as
 any clip frame.
 
+## Laying contents on a cloth {#cloth}
+
+A clip frame can be a **cloth**: what it holds bends along the frame's
+outline, as a print on a flag, a T-shirt, a label or a box.
+
+The cloth is off at first. To use it, open **Options**, go to the
+[[options.clip_frame]] page and turn on [[options.cloth_tools]]. A drawing that
+already holds a cloth shows it bent either way.
+
+1. Draw the outline of the surface with any tool, for example over a photo.
+2. Right-click it and choose Frame Type > **Create Cloth**. A checkerboard
+   shows how the surface bends. It is not printed or exported.
+3. Place the design inside, as in any clip frame. It becomes the
+   **Background**, spread from corner to corner. What you place later is a
+   **Sticker**: it keeps its size and place.
+
+On a clip frame that already holds something, turn on **Cloth** on the bar
+over it.
+
+To shape the surface:
+
+- Drag the set square outside a corner to slide that corner along the
+  outline. **Automatic Corners** takes it back.
+- With the [[tool.shape]] tool, drag the points of the grid. **Smooth Out**
+  takes the pulls away.
+- **Draw Crease** draws the edges of a box: click for straight stretches,
+  drag for bent ones, double-click to finish. Each part between the creases
+  becomes a face of its own. Click a face's label to name it as a side of the
+  box, so stickers fold over the edges as on the real one.
+- **Draw Wrinkle** draws the contents in along a line, as the folds of a flag.
+  Set its **Width** and **Strength** on the bar.
+
+<kbd>Ctrl</kbd>+click an object on the cloth to pick it where it lies, and drag
+it: it bends as it moves. The design stays editable at all times.
+
 ## Opacity masks {#opacity-mask}
 
 [[menu.object > menu.object.clip_frame > menu.object.clip_frame_opacity_mask]]

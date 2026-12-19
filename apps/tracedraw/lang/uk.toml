@@ -248,6 +248,7 @@ context.collapse_layer = "Згорнути шар" # mt
 context.dimension_label_text = "Копіювати підпис як текст"
 context.elastic_mode = "Еластичний режим" # mt
 context.frame_empty_clip_frame = "Створити порожню рамку обрізання" # mt
+context.frame_cloth = "Створити тканину"
 context.frame_none = "Без рамки" # mt
 context.frame_text = "Створити порожню текстову рамку" # mt
 context.frame_type = "Тип рамки" # mt

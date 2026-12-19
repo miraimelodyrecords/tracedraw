@@ -350,6 +350,7 @@ context.collapse_layer = "Faldi tavolon" # mt
 context.dimension_label_text = "Kopii etikedon kiel tekston"
 context.elastic_mode = "Elasta reĝimo" # mt
 context.frame_empty_clip_frame = "Krei malplenan tondokadron" # mt
+context.frame_cloth = "Krei ŝtofon"
 context.frame_none = "Sen kadro" # mt
 context.frame_text = "Krei malplenan tekstokadron" # mt
 context.frame_type = "Kadra tipo" # mt

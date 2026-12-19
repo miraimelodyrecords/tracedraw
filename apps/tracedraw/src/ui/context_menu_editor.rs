@@ -94,6 +94,20 @@ fn collect_rows(
     rows
 }
 
+/// The rows without `item`, a command whose option is off: the menus do
+/// not show it, so it is not listed either, nor stepped over by a move.
+fn leave_out(rows: &mut Vec<TreeRow>, item: &str) {
+    rows.retain(|row| row.item != item);
+    for row in rows.iter_mut().filter(|row| row.siblings.contains(&item)) {
+        row.siblings.retain(|key| *key != item);
+        row.index = row
+            .siblings
+            .iter()
+            .position(|key| *key == row.item)
+            .unwrap_or(0);
+    }
+}
+
 /// A move changes only siblings. Parent keys carry their complete subtree.
 fn move_item(
     preferences: &mut crate::settings::ContextMenuPreferences,
@@ -317,7 +331,10 @@ fn tree_row(
 }
 
 fn tree(app: &mut App, ui: &mut Ui, menu: &str, state: &mut EditorState) {
-    let rows = collect_rows(menu, &app.settings.context_menus, state);
+    let mut rows = collect_rows(menu, &app.settings.context_menus, state);
+    if !app.settings.cloth_tools {
+        leave_out(&mut rows, "context.frame_cloth");
+    }
     if rows.is_empty() {
         ui.label(
             egui::RichText::new(tr("options.context_menu_no_results")).color(Tokens::text_dim()),
@@ -971,6 +988,26 @@ mod tests {
         let rows = collect_rows("canvas_object", &prefs, &state);
         assert!(rows.iter().any(|row| row.item == "menu.bitmaps.trace_logo"));
         assert!(state.collapsed.contains("menu.bitmaps.trace"));
+    }
+
+    /// With the cloth's option off, Create Cloth is not listed, and the
+    /// rows beside it are next to each other for a move.
+    #[test]
+    fn create_cloth_is_listed_only_with_its_option_on() {
+        let state = EditorState::default();
+        let mut rows = collect_rows("canvas_object", &Default::default(), &state);
+        assert!(rows.iter().any(|r| r.item == "context.frame_cloth"));
+        leave_out(&mut rows, "context.frame_cloth");
+        assert!(!rows.iter().any(|r| r.item == "context.frame_cloth"));
+        let text = rows
+            .iter()
+            .find(|r| r.item == "context.frame_text")
+            .expect("the text frame row");
+        assert_eq!(
+            text.siblings,
+            ["context.frame_none", "context.frame_empty_clip_frame", "context.frame_text"]
+        );
+        assert_eq!(text.index, 2);
     }
 
     #[test]

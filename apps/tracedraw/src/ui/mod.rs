@@ -1637,6 +1637,7 @@ pub(crate) fn drawing_window(app: &mut App, ui: &mut Ui, full: egui::Rect) {
     crate::plugins::draw_canvas_tool(app, &painter, &response);
     canvas::draw_guides(app, &painter, canvas_rect);
     rulers::draw_origin_drag(app, &painter, canvas_rect);
+    canvas::draw_cloth_grids(app, &painter);
     canvas::draw_effect_nodes(app, &painter);
     envelope_ui::draw_envelopes(app, &painter);
     dimension_bar::draw_preview(app, &painter);
@@ -1646,6 +1647,7 @@ pub(crate) fn drawing_window(app: &mut App, ui: &mut Ui, full: egui::Rect) {
     extrude_bar::draw_handles(app, &painter);
     crop_bar::draw_area(app, &painter, canvas_rect);
     crop_bar::canvas_buttons(app, ui, canvas_rect);
+    app.cloth_face_menu_ui(ui);
     opentype_popup::canvas_button(app, ui, canvas_rect);
     canvas::draw_docker_preview(app, &painter);
     crate::step_repeat::draw_preview(app, &painter);

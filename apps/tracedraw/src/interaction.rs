@@ -1116,15 +1116,38 @@ impl App {
         p: Point,
         tol: f64,
     ) -> Vec<tracedraw_core::Shape> {
+        let laid;
         let children = match &g.kind {
-            ShapeKind::Group { children } => children,
+            ShapeKind::Group { children } => children.as_slice(),
             ShapeKind::ClipFrame { frame, contents } => {
                 let mut f = (**frame).clone();
                 f.transform_by(g.transform);
                 if !f.page_path().contains(p) {
                     return Vec::new();
                 }
-                contents
+                // A cloth's contents are found where they are drawn, bent
+                // along the cloth (the effect's last result is kept), not
+                // where they lie flat.
+                if crate::cloth_edit::cloth_of(g).is_some() {
+                    laid = tracedraw_core::live::evaluate(g).main;
+                    // Split by creases: what the face under the pointer
+                    // shows.
+                    if let Some(parts) = tracedraw_core::cloth::face_parts(&laid) {
+                        let under = parts.into_iter().find(|(f, _)| {
+                            let mut f = (*f).clone();
+                            f.transform_by(g.transform);
+                            f.page_path().contains(p)
+                        });
+                        under.map(|(_, c)| c).unwrap_or(&[])
+                    } else {
+                        match &laid.kind {
+                            ShapeKind::ClipFrame { contents, .. } => contents.as_slice(),
+                            _ => contents.as_slice(),
+                        }
+                    }
+                } else {
+                    contents.as_slice()
+                }
             }
             _ => return Vec::new(),
         };
@@ -1220,6 +1243,12 @@ impl App {
             .find_shape(clip)
             .is_some_and(|s| matches!(s.kind, ShapeKind::ClipFrame { .. }));
         if !on_layer || !is_clip || self.outside_clip_edit(clip) {
+            return false;
+        }
+        // A cloth's contents are picked where they lie on it, one level
+        // further in at each Ctrl+click as in a group: taken out flat for
+        // editing they no longer showed on the cloth.
+        if doc.find_shape(clip).is_some_and(|s| crate::cloth_edit::cloth_of(s).is_some()) {
             return false;
         }
         let edited = self.clip_frame_edit.as_ref().map(|(f, _)| *f);
@@ -1634,7 +1663,7 @@ impl App {
 
     /// A press this close to a handle's centre takes it: within the
     /// handle, short of the selection box (the handles stand outside it).
-    fn handle_reach(&self) -> f32 {
+    pub(crate) fn handle_reach(&self) -> f32 {
         (self.handle_size() / 2.0 + 1.0).max(4.0)
     }
 
@@ -2751,6 +2780,11 @@ impl App {
             }
             return;
         }
+        // Draw Wrinkle (clip frame bar): a drag draws a wrinkle on the
+        // cloth, whatever the tool.
+        if self.cloth_wrinkle_input(response, p) {
+            return;
+        }
         // Speech Balloon tool: the diamond at a selected balloon's tail
         // tip takes a drag before the selection's handles (#2179).
         if self.tool == Tool::Balloon
@@ -3148,6 +3182,10 @@ impl App {
     }
 
     fn pick_input(&mut self, response: &Response, p: Point, screen: egui::Pos2, mods: Modifiers) {
+        // A selected cloth's corner handles come first.
+        if self.cloth_corner_input(response, p) {
+            return;
+        }
         // Options > Tools > Table (#6359): a click on a table's row or
         // column pointer, just outside its left or top edge, selects the
         // row or column with the Table tool.
@@ -3860,6 +3898,9 @@ impl App {
                     *last = np;
                     *total = nt;
                 }
+                // Objects on a cloth: moved in the drawing as they go, so
+                // the cloth bends them where they are now.
+                self.cloth_live_move_step();
                 // Over a clip frame that is not being moved: a drop
                 // target (W adds to it, K replaces its contents).
                 self.drop_frame = self.frame_under_pointer(p);
@@ -5493,7 +5534,10 @@ impl App {
                 self.drop_new_frame = false;
                 self.end_page_drag_group();
             }
-            Drag::Move { total, .. } => {
+            Drag::Move { total, start_bounds, .. } => {
+                // The move shown on a cloth as it went is taken back: the
+                // move proper is made below, one step with all it brings.
+                self.cloth_live_move_drop();
                 let rev_before = self.engine.revision();
                 // Let go over another page of the Multipage View: the
                 // objects become that page's, in the same undo step
@@ -5539,11 +5583,18 @@ impl App {
                 if let Some(frame) = self.drop_frame.take() {
                     let moved = self.selection.clone();
                     let w = w || self.clip_frame_is_empty(frame);
+                    let placed = (k || w) && !moved.is_empty();
                     if k && !moved.is_empty() {
                         self.replace_clip_contents(moved, frame);
                     } else if w && !moved.is_empty() {
                         self.place_inside(moved, frame);
                         self.select(vec![frame]);
+                    }
+                    // Into a cloth: its quick picture until the page's
+                    // picture has the objects laid on it, and gone from
+                    // where they were.
+                    if placed && self.clip_cloth(frame).is_some() {
+                        self.hold_cloth_picture(frame, Some(start_bounds));
                     }
                 }
                 // A move that went to another page on the way: one step.
@@ -6431,6 +6482,33 @@ impl App {
             self.plugin_canvas_tool = None;
             return;
         }
+        // A crease being drawn with Draw Crease's pen: Enter finishes it,
+        // Esc drops it and Backspace takes its last point back.
+        if matches!(self.dialog, crate::ui::dialogs::Dialog::None)
+            && self.cloth_wrinkle_drawing.is_some()
+            && !self.cloth_pen.is_empty()
+        {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                self.finish_cloth_pen();
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.cancel_cloth_pen();
+                return;
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) {
+                self.cloth_pen_back();
+                return;
+            }
+        }
+        // Draw Wrinkle on: Esc turns it off, the clip frame kept selected.
+        if matches!(self.dialog, crate::ui::dialogs::Dialog::None)
+            && self.cloth_wrinkle_drawing.is_some()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.stop_cloth_wrinkle_drawing();
+            return;
+        }
         if !matches!(self.dialog, crate::ui::dialogs::Dialog::None) {
             // A command waiting for its shortcut (Options > Customization >
             // Commands): Esc stops waiting, other keys are the shortcut.
@@ -6485,6 +6563,7 @@ impl App {
         if self.transforming() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.drag = Drag::None;
             self.drag_copy = false;
+            self.cloth_live_move_drop();
             return;
         }
         let input = ctx.input(|i| i.clone());

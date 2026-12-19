@@ -8,6 +8,8 @@
 use crate::geometry::{BezPath, PathEl, Point, Vec2};
 use i_overlay::core::fill_rule::FillRule as IFill;
 use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::core::solver::{Precision, Solver};
+use i_overlay::float::overlay::FloatOverlay;
 use i_overlay::float::single::SingleFloatOverlay;
 use kurbo::{ParamCurve as _, ParamCurveArclen as _};
 
@@ -3947,6 +3949,38 @@ pub fn simplify(path: &BezPath) -> BezPath {
     recover_curves(&from_shapes(result), &[path])
 }
 
+/// Outlines nearer than this (mm) are one line to [`simplify_snapped`]:
+/// well under [`TOL`], which their curves are flattened within.
+const SNAP: f64 = 1e-3;
+
+/// [`simplify`], with crossings snapped to a node within [`SNAP`]. Pieces
+/// of several contours lying along one line, apart only by rounding (the
+/// letters of a text gathered on an edge of a cloth), cross each other
+/// over and over: cut at every crossing, 116 points became 1.2 million,
+/// and saving the drawing as `.cdr` did not end.
+fn simplify_snapped(path: &BezPath) -> BezPath {
+    let subj = contours(path);
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in subj.iter().flatten() {
+        for i in 0..2 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
+        }
+    }
+    let size = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    if !size.is_finite() || size <= 0.0 {
+        return simplify(path);
+    }
+    // The overlay works on whole numbers, about 2^30 of them across the
+    // outline, and takes the radius as a power of two, squared.
+    let radius = SNAP.min(size * 1e-4) / size * 2f64.powi(30);
+    let start = (2.0 * radius.max(1.0).log2()).round() as usize;
+    let solver = Solver::with_precision(Precision { start, progression: 1 });
+    let result = FloatOverlay::<[f64; 2]>::from_subj_custom(&subj, Default::default(), solver)
+        .overlay(OverlayRule::Subject, IFill::NonZero);
+    recover_curves(&from_shapes(result), &[path])
+}
+
 /// The area inside the outer edge of one path read with the nonzero rule:
 /// like [`simplify`], but gaps the outline closes round (loops of it that
 /// enclose nothing) are filled too. For an outline that has crossed over
@@ -4048,7 +4082,7 @@ pub fn nonzero_as_even_odd(path: &BezPath) -> BezPath {
             }
         }
         let piece = if same_turn[r] || members.iter().any(|&i| crossing[i]) {
-            simplify(&piece)
+            simplify_snapped(&piece)
         } else {
             piece
         };
@@ -5947,6 +5981,48 @@ mod tests {
     }
 
     use super::*;
+
+    /// Two contours gathered on one slanted line, over and back along it
+    /// without order: joined in no time, not cut into a heap of pieces.
+    #[test]
+    fn contours_gathered_on_a_line_are_joined_quickly() {
+        let mut seed = 1u64;
+        let mut random = || {
+            seed = (seed * 16807) % 2147483647;
+            seed as f64 / 2147483647.0
+        };
+        let mut path = BezPath::new();
+        for _ in 0..2 {
+            for i in 0..24 {
+                let t = random();
+                let p = Point::new(182.2374 + 0.2177 * t, 192.8079 + 3.5658 * t);
+                if i == 0 {
+                    path.move_to(p);
+                } else {
+                    path.line_to(p);
+                }
+            }
+            path.close_path();
+        }
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(nonzero_as_even_odd(&path)));
+        let out = done.recv_timeout(std::time::Duration::from_secs(60)).expect("joined");
+        assert!(kurbo::Shape::area(&out).abs() < 1e-3);
+    }
+
+    /// Snapping crossings keeps the area and the curves of what it joins.
+    #[test]
+    fn joining_overlapping_strokes_keeps_their_area() {
+        let mut path = kurbo::Rect::new(0.0, 0.0, 10.0, 4.0).to_path(1e-6);
+        path.extend(kurbo::Rect::new(6.0, 0.0, 8.0, 9.0).to_path(1e-6));
+        let out = nonzero_as_even_odd(&path);
+        assert!((kurbo::Shape::area(&out).abs() - 50.0).abs() < 1e-3);
+        let mut round = kurbo::Circle::new((0.0, 0.0), 5.0).to_path(1e-6);
+        round.extend(kurbo::Circle::new((4.0, 0.0), 5.0).to_path(1e-6));
+        let out = nonzero_as_even_odd(&round);
+        assert!(out.elements().iter().any(|e| matches!(e, PathEl::CurveTo(..))));
+        assert!((kurbo::Shape::area(&out).abs() - kurbo::Shape::area(&simplify(&round)).abs()).abs() < 1e-2);
+    }
     use crate::geometry::{Rect, Shape as _};
 
     fn square(x: f64) -> BezPath {

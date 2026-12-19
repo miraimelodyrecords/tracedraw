@@ -248,6 +248,7 @@ context.collapse_layer = "Laag samenvouwen" # mt
 context.dimension_label_text = "Label als tekst kopiëren"
 context.elastic_mode = "Elastische modus"
 context.frame_empty_clip_frame = "Leeg uitknipkader maken"
+context.frame_cloth = "Doek maken"
 context.frame_none = "Geen kader"
 context.frame_text = "Leeg tekstkader maken"
 context.frame_type = "Kadertype"

@@ -248,6 +248,7 @@ context.collapse_layer = "摺疊圖層" # mt
 context.dimension_label_text = "將標籤複製為文字"
 context.elastic_mode = "彈性模式"
 context.frame_empty_clip_frame = "建立空白剪裁框架"
+context.frame_cloth = "建立布料"
 context.frame_none = "無框架"
 context.frame_text = "建立空白文字框架"
 context.frame_type = "框架類型"

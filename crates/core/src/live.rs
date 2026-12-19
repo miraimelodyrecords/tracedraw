@@ -110,6 +110,48 @@ pub enum Effect {
         rows: u8,
         points: Vec<Point>,
     },
+    /// Cloth, on a clip frame: the frame's own outline is a cloth with a
+    /// grid of `cols` x `rows` cells laid over it, and the contents lie on
+    /// that cloth, bending along it inside as well as at its edges. The
+    /// frame stays an ordinary object: edited with any tool, the cloth
+    /// follows it. `moves` holds how far each grid point was pulled by
+    /// hand (mm, in the clip frame's space), row by row from the first
+    /// corner, kept when the frame changes; empty when none was. See
+    /// [`crate::cloth`].
+    #[serde(rename = "cloth")]
+    Cloth {
+        cols: u8,
+        rows: u8,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        moves: Vec<Vec2>,
+        /// The cloth's corners put by hand (bottom-left, bottom-right,
+        /// top-right, top-left of the contents), each across and up the
+        /// frame's box (0 to 1) and taken onto the nearest point of the
+        /// outline; None: chosen on their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corners: Option<[Point; 4]>,
+        /// Wrinkles drawn on the cloth, as the folds of a flag in the wind
+        /// (see [`crate::cloth::ClothWrinkle`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        wrinkles: Vec<crate::cloth::ClothWrinkle>,
+        /// Creases drawn on the cloth, as the edges of a box: they split it
+        /// into faces the contents run over (see
+        /// [`crate::cloth::ClothCrease`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        creases: Vec<crate::cloth::ClothCrease>,
+        /// Faces named by hand as the sides of a box (see
+        /// [`crate::cloth::ClothFaceName`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<crate::cloth::ClothFaceName>,
+        /// Faces' corners put by hand (see
+        /// [`crate::cloth::ClothFaceCorners`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        face_corners: Vec<crate::cloth::ClothFaceCorners>,
+        /// The objects laid as the cloth's background, the others being
+        /// stickers (see [`crate::cloth::ClothBackground`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        backgrounds: Vec<crate::cloth::ClothBackground>,
+    },
     /// Extrusion with optional vanishing point and shading.
     Extrude {
         depth: Vec2,
@@ -947,6 +989,7 @@ impl Effect {
                 | Effect::OffsetPath { .. }
                 | Effect::Displace { .. }
                 | Effect::MeshEnvelope { .. }
+                | Effect::Cloth { .. }
                 | Effect::Combine { .. }
                 | Effect::Roughen { .. }
                 | Effect::JitterNodes { .. }
@@ -1983,6 +2026,18 @@ impl Evaluations {
 static EVALUATED: std::sync::LazyLock<std::sync::Mutex<Evaluations>> =
     std::sync::LazyLock::new(Default::default);
 
+/// The evaluations made for drafts (see
+/// [`crate::bitmap_warp::with_draft`]), apart from the others: their
+/// pictures are coarse. With the density they were made at (its bits).
+static EVALUATED_DRAFT: std::sync::LazyLock<std::sync::Mutex<(u64, Evaluations)>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Forget what drafts worked out, once the drag they were drawn for ends.
+pub fn forget_drafts() {
+    *EVALUATED_DRAFT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    crate::bitmap_warp::forget_drafts();
+}
+
 mod contour_cache;
 pub use contour_cache::{ContourCache, ContourScope};
 
@@ -1991,6 +2046,14 @@ pub use contour_cache::{ContourCache, ContourScope};
 /// symbol draws them (#5162). A bare instance only knows a placeholder
 /// box, so a live fill beside it spilled past it.
 pub fn evaluate_with(shape: &Shape, symbols: &[crate::document::Symbol]) -> Evaluated {
+    // A cloth bends what each symbol it holds draws; a bare instance is
+    // only a placeholder box, and the symbol was lost on it.
+    let cloth = shape.effects.iter().any(|e| matches!(e, Effect::Cloth { .. }));
+    if cloth && !symbols.is_empty() && shape.holds_symbol_instance() {
+        if let Some(drawn) = shape.with_symbols_drawn(symbols) {
+            return evaluate(&drawn);
+        }
+    }
     let mut ev = evaluate(shape);
     let live_paint = shape
         .effects
@@ -2027,6 +2090,24 @@ pub fn evaluate(shape: &Shape) -> Evaluated {
         .any(|e| e.draws_from_outline() || e.costly_warp() || (container && e.warps_outline()))
     {
         return evaluate_now(shape);
+    }
+    if let Some(density) = crate::bitmap_warp::draft() {
+        let density = density.to_bits();
+        if let Ok(mut kept) = EVALUATED_DRAFT.lock() {
+            if kept.0 != density {
+                *kept = (density, Evaluations::default());
+            }
+            if let Some(ev) = kept.1.get(shape) {
+                return ev;
+            }
+        }
+        let ev = evaluate_now(shape);
+        if let Ok(mut kept) = EVALUATED_DRAFT.lock() {
+            if kept.0 == density {
+                kept.1.put(shape, &ev);
+            }
+        }
+        return ev;
     }
     if let Some(ev) = EVALUATED.lock().ok().and_then(|mut k| k.get(shape)) {
         return ev;
@@ -2201,6 +2282,30 @@ fn warp_shape(main: &mut Shape, effect: &Effect) {
             }
             reshape(main, &|p, b| crate::envelope::apply_mesh(p, b, cols, rows, points));
         }
+        Effect::Cloth {
+            cols,
+            rows,
+            moves,
+            corners,
+            wrinkles,
+            creases,
+            faces,
+            face_corners,
+            backgrounds,
+        } => {
+            crate::cloth::lay_contents(
+                main,
+                *cols,
+                *rows,
+                moves,
+                corners.as_ref(),
+                wrinkles,
+                creases,
+                faces,
+                face_corners,
+                backgrounds,
+            );
+        }
         Effect::RoundCorners { .. } | Effect::Slice { .. } => {
             // Letters overlap and fill with the nonzero rule, as the
             // text does.
@@ -2220,7 +2325,7 @@ fn warp_shape(main: &mut Shape, effect: &Effect) {
 /// warp), put through the warp `f` of that space: a perspective (#2691)
 /// or an envelope (#3608). A warped picture covers the box the warp
 /// takes it to, transparent outside, in the top shape's space.
-fn warp_pictures(
+pub(crate) fn warp_pictures(
     shape: &mut Shape,
     parent: Option<Affine>,
     f: &dyn Fn(&crate::bitmap_warp::Picture, Affine) -> Option<crate::bitmap_warp::Picture>,
@@ -2345,6 +2450,7 @@ fn evaluate_now_with_contour(
             | Effect::Displace { .. }
             | Effect::OffsetPath { .. }
             | Effect::MeshEnvelope { .. }
+            | Effect::Cloth { .. }
             | Effect::Combine { .. }
             | Effect::Roughen { .. }
             | Effect::JitterNodes { .. }
@@ -3099,25 +3205,110 @@ fn reshape(shape: &mut Shape, f: &dyn Fn(&BezPath, Rect) -> BezPath) {
     }
 }
 
+/// `shape` with the effects that change its outline or add objects worked
+/// out, and so those of the objects inside it, the effects the renderer
+/// draws from the object as it is drawn kept live, and an object drawn as
+/// the picture of its bitmap effects that picture: for a warp that bends
+/// each part of the drawing on its own (a cloth's faces) to bend what
+/// they made, the same on each part. Worked out after the warp, a rough
+/// edge or a slice came out different on each side of a fold.
+pub(crate) fn baked_for_warp(shape: &Shape) -> Shape {
+    // An object drawn as the picture its bitmap effects made is that
+    // picture, bent as a picture is; its outline bent under the picture
+    // left drawn flat showed nothing of the bend.
+    if let Some(drawn) = shape.drawn_as() {
+        return baked_for_warp(&drawn);
+    }
+    let kept = |e: &Effect| !e.warps_outline() && !e.draws_from_outline();
+    let mut out = if shape.effects.iter().all(kept) {
+        shape.clone()
+    } else {
+        let ev = evaluate(shape);
+        // What the effects drew (copies of the object among it) is drawn
+        // as it is: the effects that drew it are not worked out again.
+        let mut children = ev.below;
+        children.push(ev.main);
+        children.extend(ev.above);
+        for c in children.iter_mut() {
+            c.effects.retain(kept);
+        }
+        if children.len() == 1 {
+            children.remove(0)
+        } else {
+            Shape::new(shape.id, ShapeKind::Group { children })
+        }
+    };
+    match &mut out.kind {
+        ShapeKind::Group { children } => {
+            for c in children.iter_mut() {
+                *c = baked_for_warp(c);
+            }
+        }
+        ShapeKind::ClipFrame { contents, .. } => {
+            for c in contents.iter_mut() {
+                *c = baked_for_warp(c);
+            }
+        }
+        // A picture's outline is drawn round its box: an outline of its
+        // own beside it, bent with it, where round the bent picture's box
+        // it stood straight.
+        ShapeKind::Bitmap { rect, .. } if out.stroke.is_some() => {
+            let path = rect.to_path(1e-6);
+            let mut edge = out.clone();
+            edge.kind = ShapeKind::Path {
+                path,
+                closed: true,
+            };
+            edge.fill = crate::style::Fill::None;
+            edge.effects.clear();
+            edge.shadow = None;
+            let mut picture = out.clone();
+            picture.stroke = None;
+            picture.extra_strokes.clear();
+            picture.transform = Affine::IDENTITY;
+            edge.transform = Affine::IDENTITY;
+            let mut g = Shape::new(out.id, ShapeKind::Group { children: vec![picture, edge] });
+            g.transform = out.transform;
+            out = g;
+        }
+        _ => {}
+    }
+    out
+}
+
 /// [`reshape`] for an object inside a group whose space is `parent` times
 /// the object's transform away from the object's own.
-fn reshape_inside(
+pub(crate) fn reshape_inside(
     shape: &mut Shape,
     parent: Affine,
     b: Rect,
     f: &dyn Fn(&BezPath, Rect) -> BezPath,
 ) {
+    reshape_painted(shape, parent, b, f, &|_, _, _| {});
+}
+
+/// [`reshape_inside`], with `paint` called on each object reshaped (each
+/// part of a text with characters of their own colours) with the map
+/// from its own space to the one `f` works in and its box there before:
+/// for its fill to go with its outline.
+pub(crate) fn reshape_painted(
+    shape: &mut Shape,
+    parent: Affine,
+    b: Rect,
+    f: &dyn Fn(&BezPath, Rect) -> BezPath,
+    paint: &dyn Fn(&mut Shape, Affine, Rect),
+) {
     let t = parent * shape.transform;
     match &mut shape.kind {
         ShapeKind::Group { children } => {
             for c in children.iter_mut() {
-                reshape_inside(c, t, b, f);
+                reshape_painted(c, t, b, f, paint);
             }
         }
         ShapeKind::ClipFrame { frame, contents } => {
-            reshape_inside(frame, t, b, f);
+            reshape_painted(frame, t, b, f, paint);
             for c in contents.iter_mut() {
-                reshape_inside(c, t, b, f);
+                reshape_painted(c, t, b, f, paint);
             }
         }
         ShapeKind::Bitmap { .. } => {}
@@ -3125,8 +3316,35 @@ fn reshape_inside(
             if t.determinant().abs() < 1e-12 {
                 return;
             }
-            let warped = f(&(t * shape.local_path()), b);
-            set_path(shape, t.inverse() * warped);
+            // Text with characters of their own colours: a group of one
+            // curve a look in the text's space, each bent where it lies,
+            // so the colours stay (as [`reshape`] keeps them).
+            if let Some(parts) = shape.text_parts() {
+                let children = parts
+                    .into_iter()
+                    .map(|mut part| {
+                        let path = t * part.local_path();
+                        let before = path.bounding_box();
+                        part.transform = Affine::IDENTITY;
+                        part.effects.clear();
+                        part.parked_effects.clear();
+                        part.shadow = None;
+                        set_path(&mut part, t.inverse() * f(&path, b));
+                        paint(&mut part, t, before);
+                        part
+                    })
+                    .collect();
+                shape.kind = ShapeKind::Group { children };
+                shape.spline = None;
+                shape.spline_fixed.clear();
+                shape.common_shape = None;
+                shape.node_types.clear();
+            } else {
+                let path = t * shape.local_path();
+                let before = path.bounding_box();
+                set_path(shape, t.inverse() * f(&path, b));
+                paint(shape, t, before);
+            }
         }
     }
     // A blend on the object mixes it with its end copy, in the same space
@@ -7176,6 +7394,110 @@ mod tests {
         let mut curve = rect_shape();
         curve.effects = text.effects.clone();
         assert_eq!(evaluate(&curve).main.fill_rule, FillRule::EvenOdd);
+    }
+
+    /// Bent inside a group (laid on a cloth), a text with characters of
+    /// their own colours keeps them: a group of one part a colour, as a
+    /// warp of the text alone keeps them.
+    #[test]
+    fn a_texts_colours_stay_when_it_is_bent_inside_a_group() {
+        let red = Color::rgb8(255, 0, 0);
+        let blue = Color::rgb8(0, 0, 255);
+        let mut a = crate::TextSpan::new("AB", "Sans", 12.0);
+        a.fill = Some(Fill::Solid(red));
+        let mut b = crate::TextSpan::new("CD", "Sans", 12.0);
+        b.fill = Some(Fill::Solid(blue));
+        let mut text = Shape::new(
+            crate::ShapeId(1),
+            ShapeKind::Text {
+                spans: vec![a, b],
+                origin: Point::ZERO,
+                frame: None,
+                align: Default::default(),
+                para: Default::default(),
+                on_path: None,
+            },
+        );
+        text.fill = Fill::Solid(Color::rgb8(0, 0, 0));
+        assert!(text.text_parts().is_some());
+        let painted = std::cell::Cell::new(0);
+        reshape_painted(
+            &mut text,
+            Affine::IDENTITY,
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            &|p, _| p.clone(),
+            &|_, _, _| painted.set(painted.get() + 1),
+        );
+        let ShapeKind::Group { children } = &text.kind else {
+            panic!("not a group: {:?}", text.kind);
+        };
+        let fills: Vec<&Fill> = children.iter().map(|c| &c.fill).collect();
+        assert!(fills.contains(&&Fill::Solid(red)) && fills.contains(&&Fill::Solid(blue)), "{fills:?}");
+        assert_eq!(painted.get(), children.len(), "each part painted");
+    }
+
+    /// Made ready for a warp that bends each part of a drawing on its own,
+    /// an object's outline effects are worked out (the warp bends what they
+    /// made) and those the renderer draws stay live; copies an effect made
+    /// are not worked out again.
+    #[test]
+    fn baking_for_a_warp_keeps_only_the_drawn_effects() {
+        let mut s = rect_shape();
+        s.effects = vec![
+            Effect::Roughen {
+                size: 1.0,
+                detail: 4,
+                smooth: false,
+                seed: 3,
+            },
+            Effect::GaussianBlur {
+                radius: 1.0,
+                pins: Vec::new(),
+            },
+        ];
+        let baked = baked_for_warp(&s);
+        assert!(matches!(baked.kind, ShapeKind::Path { .. }), "{:?}", baked.kind);
+        assert!(matches!(baked.effects.as_slice(), [Effect::GaussianBlur { .. }]));
+        assert_eq!(baked.page_path().bounding_box(), evaluate(&s).main.page_path().bounding_box());
+        let plain = rect_shape();
+        assert_eq!(baked_for_warp(&plain).kind, plain.kind);
+    }
+
+    /// Made ready for such a warp, an object drawn as the picture of its
+    /// bitmap effects is that picture (bent as pictures are), and a
+    /// picture with an outline has the outline beside it as a curve, to
+    /// be bent with it.
+    #[test]
+    fn baking_for_a_warp_takes_the_picture_and_its_outline() {
+        let mut s = rect_shape();
+        s.raster_fx = Some(Box::new(crate::document::RasterFx {
+            effects: vec![crate::document::BitmapEffect {
+                id: "swirl".into(),
+                params: Default::default(),
+                visible: true,
+            }],
+            rect: Rect::new(-2.0, -2.0, 22.0, 22.0),
+            width_px: 24,
+            height_px: 24,
+            png: vec![1u8, 2, 3].into(),
+            source: s.raster_source(),
+        }));
+        // The object's outline is in its picture.
+        let baked = baked_for_warp(&s);
+        assert!(matches!(baked.kind, ShapeKind::Bitmap { .. }), "{:?}", baked.kind);
+        assert!(baked.stroke.is_none());
+        // A picture with an outline of its own.
+        let mut pic = baked.clone();
+        pic.stroke = s.stroke.clone();
+        assert!(pic.stroke.is_some());
+        let baked = baked_for_warp(&pic);
+        let ShapeKind::Group { children } = &baked.kind else {
+            panic!("not a group: {:?}", baked.kind);
+        };
+        assert!(matches!(children[0].kind, ShapeKind::Bitmap { .. }), "{:?}", children[0].kind);
+        assert!(children[0].stroke.is_none());
+        assert!(matches!(children[1].kind, ShapeKind::Path { closed: true, .. }));
+        assert_eq!(children[1].page_path().bounding_box(), Rect::new(-2.0, -2.0, 22.0, 22.0));
     }
 
     /// Text and objects set to the nonzero rule are read with it, so the

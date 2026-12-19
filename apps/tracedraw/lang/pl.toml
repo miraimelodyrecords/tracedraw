@@ -248,6 +248,7 @@ context.collapse_layer = "Zwiń warstwę" # mt
 context.dimension_label_text = "Kopiuj etykietę jako tekst"
 context.elastic_mode = "Tryb elastyczny"
 context.frame_empty_clip_frame = "Utwórz pustą ramkę przycinającą"
+context.frame_cloth = "Utwórz tkaninę"
 context.frame_none = "Brak ramki"
 context.frame_text = "Utwórz pustą ramkę tekstową"
 context.frame_type = "Typ ramki"

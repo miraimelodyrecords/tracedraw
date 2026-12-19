@@ -43,6 +43,7 @@ pub(crate) fn children(scene: &str, parent: &str) -> &'static [&'static str] {
         ("canvas_object" | "objects_object", "context.frame_type") => &[
             "context.frame_none",
             "context.frame_empty_clip_frame",
+            "context.frame_cloth",
             "context.frame_text",
         ],
         ("canvas_object" | "objects_object", "context.internet_links") => &["docker.hyperlink"],
